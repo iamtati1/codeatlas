@@ -2,7 +2,7 @@
 import type { PoolClient } from 'pg';
 import { HttpError } from '../http/errors.js';
 import { getLatestSucceededRun } from './code-intelligence-queries.js';
-import { assertCursorSnapshot, decodeCursor, encodeCursor } from './explorer-paths.js';
+import { assertCursorSnapshot, decodeCursor, encodeCursor, escapeLikePattern } from './explorer-paths.js';
 import { reconstructSource } from './source-content.js';
 
 /**
@@ -370,4 +370,88 @@ export async function getFileContent(
     }
 
     return { path: file.path, content: rebuilt.content, sizeBytes, lineCount: rebuilt.lineCount };
+}
+
+// ---- symbol search ----------------------------------------------------------
+
+/**
+ * Case-insensitive substring search over qualified names in the snapshot.
+ * Ordered by (qualified_name, path, start_line, start_column) in the "C"
+ * collation — unique within a run (the symbols unique key plus unique
+ * paths) — so keyset pagination never skips or repeats a symbol.
+ */
+export async function searchSymbols(
+    db: PoolClient,
+    context: ExplorerContext,
+    options: { query: string; kind?: string; limit: number; cursor?: string }
+) {
+    const conditions = ['s.analysis_run_id = $1'];
+    const parameters: unknown[] = [context.snapshot.runId];
+
+    if (options.query) {
+        parameters.push(`%${escapeLikePattern(options.query)}%`);
+        conditions.push(`s.qualified_name ILIKE $${parameters.length} ESCAPE '\\'`);
+    }
+
+    if (options.kind) {
+        parameters.push(options.kind);
+        conditions.push(`s.kind = $${parameters.length}::symbol_kind`);
+    }
+
+    if (options.cursor) {
+        const cursor = decodeCursor(options.cursor);
+        assertCursorSnapshot(cursor.runId, context.snapshot.runId);
+        const [qualifiedName, path, line, column] = cursor.position;
+
+        if (
+            typeof qualifiedName !== 'string' ||
+            typeof path !== 'string' ||
+            !Number.isInteger(line) ||
+            !Number.isInteger(column)
+        ) {
+            throw new HttpError(400, 'invalid_cursor', 'The pagination cursor is invalid.');
+        }
+
+        parameters.push(qualifiedName, path, line, column);
+        const at = parameters.length - 3;
+        conditions.push(
+            `(s.qualified_name COLLATE "C", rf.path COLLATE "C", s.start_line, s.start_column) > ` +
+                `($${at}::text COLLATE "C", $${at + 1}::text COLLATE "C", $${at + 2}::int, $${at + 3}::int)`
+        );
+    }
+
+    parameters.push(options.limit + 1);
+
+    const result = await db.query(
+        `
+        SELECT s.name, s.qualified_name, s.kind, s.start_line, s.end_line, s.start_column,
+               s.signature, s.export_type, rf.path
+        FROM symbols s
+        JOIN repository_files rf ON rf.id = s.repository_file_id
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY s.qualified_name COLLATE "C", rf.path COLLATE "C", s.start_line, s.start_column
+        LIMIT $${parameters.length}
+        `,
+        parameters
+    );
+
+    const rows = result.rows.slice(0, options.limit);
+    const last = rows.at(-1);
+
+    return {
+        symbols: rows.map((row) => ({
+            path: row.path,
+            name: row.name,
+            qualifiedName: row.qualified_name,
+            kind: row.kind,
+            startLine: row.start_line,
+            endLine: row.end_line,
+            signature: row.signature,
+            exportType: row.export_type,
+        })),
+        nextCursor:
+            result.rows.length > options.limit && last
+                ? encodeCursor(context.snapshot.runId, [last.qualified_name, last.path, last.start_line, last.start_column])
+                : null,
+    };
 }

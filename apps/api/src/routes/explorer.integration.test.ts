@@ -312,6 +312,74 @@ describe.skipIf(!TEST_DATABASE_URL)('repository explorer (PostgreSQL)', () => {
         });
     });
 
+    describe('symbol search', () => {
+        it('matches case-insensitive substrings, filters by kind, and treats wildcards literally', async () => {
+            const search = (query: Record<string, string>) =>
+                request(owner).get(api(fixture.repositoryId, '/symbols')).query(query);
+
+            const service = await search({ q: 'service' });
+            expect(service.body.symbols.map((symbol: { qualifiedName: string }) => symbol.qualifiedName)).toEqual([
+                'Service',
+                'Service.run',
+            ]);
+
+            const methods = await search({ q: 'service', kind: 'method' });
+            expect(methods.body.symbols.map((symbol: { qualifiedName: string }) => symbol.qualifiedName)).toEqual(['Service.run']);
+
+            const underscore = await search({ q: 'percent_value' });
+            expect(underscore.body.symbols.map((symbol: { name: string }) => symbol.name)).toEqual(['percent_value']);
+
+            expect((await search({ q: '%' })).body.symbols).toEqual([]);
+            expect((await search({ q: 'nothing-matches' })).body.symbols).toEqual([]);
+
+            expect((await search({ kind: 'nonsense' })).status).toBe(400);
+            expect((await search({ q: 'x'.repeat(201) })).status).toBe(400);
+            expect((await search({ limit: '101' })).status).toBe(400);
+            expect((await search({ cursor: 'garbage!' })).body.error.code).toBe('invalid_cursor');
+        });
+
+        it('paginates many identical names stably, without skips or repeats', async () => {
+            const files: Record<string, string> = {};
+            for (let index = 0; index < 30; index++) {
+                files[`pkg/m${String(index).padStart(2, '0')}.ts`] = 'export function shared(): void {}\nexport function shared2(): void {}\n';
+            }
+            const repo = await ingestFixture(files);
+            const seen: string[] = [];
+            let cursor: string | undefined;
+            let pages = 0;
+
+            do {
+                const page = await request(owner)
+                    .get(api(repo.repositoryId, '/symbols'))
+                    .query({ q: 'shared', limit: 7, ...(cursor ? { cursor } : {}) });
+                expect(page.status).toBe(200);
+                seen.push(...page.body.symbols.map((symbol: { qualifiedName: string; path: string }) => `${symbol.qualifiedName}@${symbol.path}`));
+                cursor = page.body.nextCursor ?? undefined;
+                pages++;
+            } while (cursor);
+
+            expect(pages).toBe(Math.ceil(60 / 7));
+            expect(new Set(seen).size).toBe(60);
+            expect(seen.slice(0, 30)).toEqual(Object.keys(files).sort().map((path) => `shared@${path}`));
+            expect(seen.slice(30)).toEqual(Object.keys(files).sort().map((path) => `shared2@${path}`));
+        });
+
+        it('rejects a cursor after re-ingestion changed the snapshot', async () => {
+            const repo = await ingestFixture({ 'a.ts': 'export const a1 = 1;\nexport const a2 = 2;\nexport const a3 = 3;\n' });
+            const first = await request(owner).get(api(repo.repositoryId, '/symbols')).query({ q: 'a', limit: 1 });
+            expect(first.body.nextCursor).toEqual(expect.any(String));
+
+            repo.files.set('a.ts', 'export const a1 = 1;\nexport const a2 = 2;\nexport const a4 = 4;\n');
+            await ingestRepository(schema.pool, { ownerUserId: ownerId, owner: 'codeatlas', repo: repo.repo });
+
+            const stale = await request(owner)
+                .get(api(repo.repositoryId, '/symbols'))
+                .query({ q: 'a', limit: 1, cursor: first.body.nextCursor });
+            expect(stale.status).toBe(409);
+            expect(stale.body.error.code).toBe('snapshot_changed');
+        });
+    });
+
     describe('snapshot selection and consistency', () => {
         it('serves the latest successful run while a newer run is running or has failed', async () => {
             const repo = await ingestFixture({ 'a.ts': 'export const a = 1;\n' });
@@ -342,7 +410,7 @@ describe.skipIf(!TEST_DATABASE_URL)('repository explorer (PostgreSQL)', () => {
                 [repositoryId]
             );
 
-            for (const suffix of ['/tree', '/files?path=a.ts', '/files/content?path=a.ts']) {
+            for (const suffix of ['/tree', '/files?path=a.ts', '/files/content?path=a.ts', '/symbols']) {
                 const response = await request(owner).get(api(repositoryId, suffix));
                 expect(response.status, suffix).toBe(404);
                 expect(response.body.error).toMatchObject({ code: 'not_analyzed', details: { latestRunStatus: 'failed' } });
@@ -392,7 +460,7 @@ describe.skipIf(!TEST_DATABASE_URL)('repository explorer (PostgreSQL)', () => {
         it("hides another user's repository on every explorer route", async () => {
             const stranger = appAs(STRANGER);
 
-            for (const suffix of ['/tree', '/files?path=src/index.ts', '/files/content?path=src/index.ts']) {
+            for (const suffix of ['/tree', '/files?path=src/index.ts', '/files/content?path=src/index.ts', '/symbols?q=a']) {
                 const response = await request(stranger).get(api(fixture.repositoryId, suffix));
                 expect(response.status, suffix).toBe(404);
                 expect(response.body.error.code).toBe('repository_not_found');

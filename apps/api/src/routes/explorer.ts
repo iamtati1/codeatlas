@@ -2,6 +2,7 @@
 import { Router } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
+import { SYMBOL_KINDS } from '../analysis/types.js';
 import { withReadSnapshot } from '../database/read-snapshot.js';
 import { asyncHandler, parseRequest } from '../http/errors.js';
 import { getRequestUser, requireUser } from '../http/identity.js';
@@ -12,6 +13,7 @@ import {
     getFileDetail,
     listDirectory,
     resolveExplorerContext,
+    searchSymbols,
     type ExplorerContext,
 } from '../services/explorer-queries.js';
 
@@ -22,6 +24,13 @@ const treeQuery = z.object({
 });
 
 const fileQuery = z.object({ path: z.unknown() });
+
+const symbolQuery = z.object({
+    q: z.string().trim().max(200).default(''),
+    kind: z.enum(SYMBOL_KINDS).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().min(1).max(2_000).optional(),
+});
 
 /**
  * Repository explorer (read-only). Every request resolves the owner's
@@ -84,6 +93,25 @@ export function createExplorerRouter({ pool, log = console }: { pool: Pool; log?
             response.json(
                 await withExplorer(request.params.repositoryId, user.id, (client, context) =>
                     getFileContent(client, context, path, log)
+                )
+            );
+        })
+    );
+
+    router.get(
+        '/repositories/:repositoryId/symbols',
+        asyncHandler(async (request, response) => {
+            const user = getRequestUser(response);
+            const query = parseRequest(symbolQuery, request.query);
+
+            response.json(
+                await withExplorer(request.params.repositoryId, user.id, (client, context) =>
+                    searchSymbols(client, context, {
+                        query: query.q,
+                        kind: query.kind,
+                        limit: query.limit,
+                        cursor: query.cursor,
+                    })
                 )
             );
         })

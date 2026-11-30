@@ -4,6 +4,7 @@ import express from 'express';
 import type { Pool } from 'pg';
 import { apiNotFoundHandler, createErrorHandler } from './http/errors.js';
 import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
+import { createExplorerRouter } from './routes/explorer.js';
 import { createRepositoryRouter } from './routes/repositories.js';
 
 interface AppOptions {
@@ -68,7 +69,8 @@ export function createApp({ pool, identity = null, onIngestionQueued, log = cons
     app.use(
         '/api/v1',
         createIdentityMiddleware(pool, identity),
-        createRepositoryRouter({ pool, onIngestionQueued })
+        createRepositoryRouter({ pool, onIngestionQueued }),
+        createExplorerRouter({ pool, log })
     );
 
     app.use('/api', apiNotFoundHandler);

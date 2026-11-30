@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import { asyncHandler, HttpError, parseRequest } from '../http/errors.js';
 import { getRequestUser, requireUser } from '../http/identity.js';
+import { idOrNotFound, repositoryNotFound } from '../http/params.js';
 import {
     enqueueIngestion,
     getJobForOwner,
@@ -38,19 +39,6 @@ const githubRepo = z
 
 const ingestionRequest = z.object({ owner: githubOwner, repo: githubRepo }).strict();
 const listJobsQuery = z.object({ limit: z.coerce.number().int().min(1).max(50).default(20) });
-
-/** Ids that are not UUIDs cannot exist: answer 404, not 400 or 500. */
-function idOrNotFound(value: unknown, code: string, message: string): string {
-    const parsed = z.uuid().safeParse(value);
-
-    if (!parsed.success) {
-        throw new HttpError(404, code, message);
-    }
-
-    return parsed.data;
-}
-
-const repositoryNotFound = () => new HttpError(404, 'repository_not_found', 'Repository not found.');
 
 export function toJobResponse(job: IngestionJob) {
     return {

@@ -1,0 +1,123 @@
+# Repository ingestion workflow
+
+Users can queue ingestion of a public GitHub repository through the API or the web app, and follow it until it succeeds or fails. Ingestion itself is unchanged: `ingestRepository` downloads, analyzes, and persists a snapshot as described in [CODE_INTELLIGENCE.md](CODE_INTELLIGENCE.md). This milestone adds a job around it.
+
+## Development identity (not authentication)
+
+Repository and ingestion routes need a user, because every repository belongs to one (`repositories.owner_user_id`). CodeAtlas has no authentication yet. Until it does, a **development identity seam** lets one local developer act as one fixed user.
+
+It is enabled **only** when all three hold:
+
+```bash
+NODE_ENV=development
+AUTH_MODE=development
+CODEATLAS_DEV_USER_EMAIL=you@example.com   # must be a valid email
+```
+
+- With any other configuration, the seam is disabled and every route under `/api/v1/repositories` and `/api/v1/ingestions` returns `401 unauthenticated`. That includes `NODE_ENV` unset, `test`, or `production`.
+- When enabled, the API upserts that user by email and logs a warning at startup. If `AUTH_MODE` is set but the other conditions fail, it logs why the seam is disabled.
+- **This is not authentication.** Anyone who can reach the API acts as that user. Never set these variables in production.
+- Real authentication replaces `createIdentityMiddleware` in `apps/api/src/http/identity.ts`. Routes only read `getRequestUser(response)`.
+
+## API
+
+All routes are under `/api/v1` and require the identity above. Errors have the shape `{ "error": { "code", "message", "details?" } }`.
+
+A repository or job that belongs to another user returns `404`, exactly as if it did not exist. Malformed ids also return `404`.
+
+| Method & route | Result |
+|---|---|
+| `POST /repositories/ingestions` with body `{ "owner", "repo" }` | `202 { job }`. Returns `400 invalid_request` for invalid GitHub names, `400 invalid_json`, and `409 ingestion_in_progress` with `details.jobId` when the same user already has a queued or running job for that repository (compared case-insensitively). |
+| `POST /repositories/:repositoryId/ingestions` | Re-ingests an existing repository. `202`, `404`, or `409`. |
+| `GET /repositories` | The user's repositories, each with `latestRun`, `latestSucceededRun`, and `activeJob`. |
+| `GET /repositories/:repositoryId` | One repository, with the same fields. |
+| `GET /ingestions?limit=1..50` | The user's most recent jobs (default 20). |
+| `GET /ingestions/:jobId` | One job. |
+
+A job looks like this:
+
+```json
+{
+  "id": "…", "status": "queued | running | succeeded | failed",
+  "phase": "starting | fetching_repository | run_created | processing_files | persisting | resolving_dependencies",
+  "progress": { "processed": 12, "total": 40, "downloaded": 9 },
+  "owner": "octocat", "repo": "hello-world",
+  "repositoryId": "… or null", "analysisRunId": "… or null",
+  "errorSummary": null, "createdAt": "…", "startedAt": "…", "completedAt": "…", "updatedAt": "…"
+}
+```
+
+**Progress is never a percentage.** The `processed` and `total` fields count files examined. `downloaded` counts files fetched from GitHub; unchanged files are reused rather than downloaded. Saving and resolving have no meaningful fraction, so they are reported as phases only.
+
+`repositoryId` and `analysisRunId` are set as soon as ingestion creates them. A failed job keeps them, so its `analysis_runs` row is findable.
+
+## Jobs and the runner
+
+- **Storage.** Jobs live in `ingestion_jobs` (migration `004_ingestion_jobs.sql`). A partial unique index allows one queued or running job per owner and repository. This rejects duplicate requests; it is **not** a lock against concurrent ingestion.
+- **Running.** `services/ingestion-runner.ts` runs inside the API process.
+  - It claims the oldest queued job with `FOR UPDATE SKIP LOCKED`.
+  - It runs one job at a time, which protects GitHub's rate limit and keeps event-loop contention low.
+  - It polls every 2 seconds, and a new request wakes it immediately.
+- **Progress writes.** `services/ingestion-progress.ts` turns the synchronous `onProgress` callback into ordered, non-blocking database writes:
+  - At most one write is in flight and one is pending; newer state is merged into the pending write.
+  - `run_created` and phase changes are always written.
+  - File counts are written at most once per second, plus the final count.
+  - A failed progress write is logged and counted in `progress.writeFailures`, and later writes continue.
+- **Finishing a job.** Pending writes are flushed before the final status is written. The final write takes the repository and run ids from memory, so they are recorded even if an earlier progress write failed.
+- **If the final status write fails,** the job stays `running`. Restart recovery then marks it failed; it is never reported as succeeded.
+
+## Restarts
+
+The runner assumes **one API process per database.** At startup, before the runner or the server starts, `recoverInterruptedJobs` runs one transaction:
+
+1. Every job still `running` is marked `failed` ("Interrupted: the API process stopped before this ingestion finished.").
+2. Those jobs' unfinished analysis runs are marked `failed`. These are the linked run, plus any `running` run of the same repository created after the job started, which covers a crash before the run id was recorded.
+3. Those repositories' `indexing_status` changes from `indexing` to `failed`.
+
+What recovery leaves alone:
+- **Queued jobs** are processed normally.
+- **Successful runs and their snapshot data** are never modified, so the last good snapshot remains current.
+
+Running two API processes against one database would make each process's startup recovery fail the other's active jobs. Multiple processes are not supported.
+
+## Shutdown
+
+On `SIGINT` or `SIGTERM`:
+
+1. The HTTP server stops accepting requests, and the runner stops claiming jobs.
+2. Both are given up to `SHUTDOWN_TIMEOUT_MS` (default 60,000 ms) to finish in-flight requests and the active job, including its final status write.
+3. If both finish in time, the database pool is closed and the process exits `0`.
+4. If not, the process exits `1` **without closing the pool.**
+   - An ingestion cannot be cancelled, so the pool is never closed while one might still use it.
+   - Ending the process stops the worker. PostgreSQL rolls back its open transaction.
+   - The job and its run, still `running`, are recovered as failed at the next startup.
+
+A second signal takes the forced path immediately.
+
+## Web app
+
+- **`/repositories`** lists your repositories and has a form that accepts `owner/name` or a GitHub URL. Queued and running jobs are shown with their phase and file counts, polled every 2 seconds. Active jobs reappear after a reload.
+- **`/repositories/:id`** shows the latest successful and latest runs, and offers **Re-ingest**.
+- The API URL comes from `VITE_API_URL` (default `http://localhost:4000`).
+
+## Running it locally
+
+1. Apply `db/migrations/004_ingestion_jobs.sql` to your development database, after 001–003.
+2. Set the three development identity variables in `.env`.
+3. Run `npm run dev`.
+
+GitHub's unauthenticated API allows 60 requests per hour, so larger repositories can fail partway through. The job fails visibly, and the previous snapshot is kept.
+
+## Tests
+
+| Suite | Covers |
+|---|---|
+| `http/identity.test.ts` | All three identity conditions; 401 without an identity |
+| `database/migrations.integration.test.ts` | Migration 004 on existing data, constraints, rollback |
+| `services/ingestion-progress.test.ts` | Write ordering, merging, throttling, flush, failure handling |
+| `services/ingestion-jobs.integration.test.ts` | Job store, runner, restart recovery, graceful and timed-out shutdown, no use of a closed pool |
+| `routes/repositories.integration.test.ts` | Every route, validation, ownership (404 for other users), and one end-to-end ingestion through the API |
+| `services/repository-ingestion.test.ts` | `onProgress` event order and counts |
+| `apps/web` (Vitest + jsdom) | Input parsing, API client errors, form, status polling, pages |
+
+The PostgreSQL suites need `TEST_DATABASE_URL` (see [CODE_INTELLIGENCE.md](CODE_INTELLIGENCE.md#tests)). CI provides it. The root `npm test` runs the API and web suites.

@@ -17,3 +17,20 @@ button{font:inherit}.app-shell{display:flex;min-height:100vh}.sidebar{width:246p
 @media(max-width:1050px){.sidebar{width:215px}.page{padding:34px 25px}.topbar{padding:0 25px}.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.sidebar{width:60px;padding:18px 8px}.brand{padding:0 6px 28px}.brand>span,.brand-beta,.workspace-copy,.workspace-switcher>svg,.nav-label,.nav-item span,.profile-copy,.profile>svg{display:none}.workspace-switcher{justify-content:center;padding:7px}.nav-item{justify-content:center;padding:0}.profile{justify-content:center;padding:15px 0 0}.topbar{padding:0 16px}.page{padding:28px 16px}.welcome-row{align-items:flex-start;flex-direction:column}.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.content-grid{grid-template-columns:1fr}.footer{gap:10px;flex-wrap:wrap}.button-soon{display:none}}
 @media(max-width:420px){.stats-grid{grid-template-columns:1fr 1fr}.stat-card{padding:12px}.stat-value{font-size:21px}.api-status{font-size:0}.api-status span{width:7px;height:7px}}
+
+/* Phase 1: repositories and ingestion */
+a.nav-item{text-decoration:none;cursor:pointer}.nav-item:disabled{opacity:.7;cursor:default}
+.ingest-form{display:grid;gap:12px;margin-bottom:18px}.ingest-form label{display:grid;gap:5px}.ingest-form label strong{font-size:12px;font-weight:600}.ingest-form label span{font-size:10px;color:#8591a8}
+.ingest-row{display:flex;gap:10px}.ingest-row input{flex:1;min-width:0;background:#0b1120;border:1px solid #2a354b;border-radius:7px;color:#e8eaf2;font:inherit;font-size:12px;padding:10px 12px}.ingest-row input:focus{outline:2px solid #6d61c8;outline-offset:1px}.ingest-row input[aria-invalid=true]{border-color:#e16f78}
+.primary-button:not(:disabled){opacity:1;cursor:pointer}.primary-button:disabled{cursor:default}
+.form-message{font-size:11px;margin:0}.form-message.error{color:#f0a0a7}.form-message.info{color:#b4a9ff}
+.job-list{display:grid;gap:8px;margin-bottom:24px}
+.ingestion-status{display:flex;align-items:flex-start;gap:11px;border:1px solid #242e43;background:#111a2b;border-radius:9px;padding:12px 14px;color:#a89cff}.ingestion-status>div{display:grid;gap:3px}.ingestion-status strong{font-size:11px;color:#e0e5f0}.ingestion-status span{font-size:10px;color:#8e9ab0}
+.ingestion-status.succeeded{color:#5dc6a0}.ingestion-status.failed{color:#e16f78;border-color:#4a2a33}.status-error{font-size:10px;color:#f0a0a7;margin:2px 0 0;line-height:1.5}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.spin{animation:none}}
+.state{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;padding:34px 16px;border:1px dashed #2a354b;border-radius:9px;color:#8e9ab0;font-size:11px}.state strong{color:#cbd1df;font-size:12px;font-weight:600}.state.error{color:#e16f78;border-color:#4a2a33}.state-body{max-width:420px;line-height:1.6}
+.repository-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}.repository-row{display:flex;align-items:center;gap:12px;padding:14px 16px;color:inherit;text-decoration:none}.repository-row>div{flex:1;display:grid;gap:4px;min-width:0}.repository-row strong{font-size:12px;overflow:hidden;text-overflow:ellipsis}.repository-row span{font-size:10px;color:#8591a8}.repository-row:hover{border-color:#3b4563}
+.badge{font-size:9px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;border-radius:4px;padding:4px 7px;background:#202644;color:#a89cff}.badge.succeeded{background:#173a31;color:#5dc6a0}.badge.failed{background:#3a1d24;color:#f0a0a7}.badge.running{background:#3a3118;color:#d4a85d}
+.inline-link{display:inline-flex;align-items:center;gap:5px;color:#a89cff;text-decoration:none;font-size:11px}.inline-link:hover{text-decoration:underline}.back-link{margin-bottom:18px}
+.run-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:760px){.ingest-row{flex-direction:column}.run-grid{grid-template-columns:1fr}}

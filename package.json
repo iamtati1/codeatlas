@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,magenta \"npm run dev -w @codeatlas/api\" \"npm run dev -w @codeatlas/web\"",
     "build": "npm run build -w @codeatlas/api && npm run build -w @codeatlas/web",
-    "typecheck": "npm run typecheck -w @codeatlas/api && npm run typecheck -w @codeatlas/web"
+    "typecheck": "npm run typecheck -w @codeatlas/api && npm run typecheck -w @codeatlas/web",
+    "test": "npm run test -w @codeatlas/api"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

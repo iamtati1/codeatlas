@@ -2,12 +2,23 @@
 import cors from 'cors';
 import express from 'express';
 import type { Pool } from 'pg';
+import { apiNotFoundHandler, createErrorHandler } from './http/errors.js';
+import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
+import { createRepositoryRouter } from './routes/repositories.js';
 
 interface AppOptions {
     pool: Pool;
+    /**
+     * The development identity seam (see http/identity.ts). Without it,
+     * every repository and ingestion route returns 401.
+     */
+    identity?: DevelopmentIdentity | null;
+    /** Called after an ingestion is queued (wakes the job runner). */
+    onIngestionQueued?: () => void;
+    log?: Pick<Console, 'error'>;
 }
 
-export function createApp({ pool }: AppOptions) {
+export function createApp({ pool, identity = null, onIngestionQueued, log = console }: AppOptions) {
     const app = express();
     const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
 
@@ -53,6 +64,15 @@ export function createApp({ pool }: AppOptions) {
             message: 'Foundation scaffold is running.',
         });
     });
+
+    app.use(
+        '/api/v1',
+        createIdentityMiddleware(pool, identity),
+        createRepositoryRouter({ pool, onIngestionQueued })
+    );
+
+    app.use('/api', apiNotFoundHandler);
+    app.use(createErrorHandler(log));
 
     return app;
 }

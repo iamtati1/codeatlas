@@ -31,12 +31,31 @@ interface IngestRepositoryInput {
     repo: string;
 }
 
+/**
+ * Progress reported while an ingestion runs, in this order:
+ * fetching_repository → run_created → processing_files (repeated) →
+ * persisting → resolving_dependencies. No percentages are implied:
+ * `processed`/`total` counts files examined, `downloaded` counts blobs
+ * fetched from GitHub.
+ */
+export type IngestionProgressEvent =
+    | { phase: 'fetching_repository' }
+    | { phase: 'run_created'; repositoryId: string; analysisRunId: string }
+    | { phase: 'processing_files'; processed: number; total: number; downloaded: number }
+    | { phase: 'persisting' }
+    | { phase: 'resolving_dependencies' };
+
 export interface IngestRepositoryOptions {
     /**
      * Analyzer to use. When omitted, one is created for this ingestion and
      * disposed afterwards.
      */
     analyzer?: SourceAnalyzer;
+    /**
+     * Called synchronously as ingestion advances. It must not throw; if it
+     * does, the error is logged and ingestion continues.
+     */
+    onProgress?: (event: IngestionProgressEvent) => void;
 }
 
 export interface IngestionAnalysisSummary {
@@ -126,7 +145,7 @@ export async function ingestRepository(
     const analyzer = options.analyzer ?? createSourceAnalyzer();
 
     try {
-        return await runIngestion(pool, input, analyzer);
+        return await runIngestion(pool, input, analyzer, options.onProgress);
     } finally {
         if (!options.analyzer) {
             analyzer.dispose();
@@ -137,8 +156,19 @@ export async function ingestRepository(
 async function runIngestion(
     pool: Pool,
     input: IngestRepositoryInput,
-    analyzer: SourceAnalyzer
+    analyzer: SourceAnalyzer,
+    onProgress: IngestRepositoryOptions['onProgress']
 ): Promise<IngestRepositoryResult> {
+    const reportProgress = (event: IngestionProgressEvent) => {
+        try {
+            onProgress?.(event);
+        } catch (error) {
+            console.error('Ingestion progress callback failed:', error);
+        }
+    };
+
+    reportProgress({ phase: 'fetching_repository' });
+
     // Retrieve GitHub metadata and the repository tree.
     const [metadata, tree] = await Promise.all([
         getPublicRepository(input.owner, input.repo),
@@ -289,6 +319,8 @@ async function runIngestion(
         setupClient.release();
     }
 
+    reportProgress({ phase: 'run_created', repositoryId, analysisRunId });
+
     // Files analyzed by another analyzer version must be re-downloaded and
     // re-analyzed rather than having stale analysis copied forward.
     const reusePreviousAnalysis =
@@ -358,13 +390,21 @@ async function runIngestion(
         };
 
         let filesProcessed = 0;
+        let filesDownloaded = 0;
         let filesSkipped = 0;
         let oversizedFiles = 0;
         let binaryFiles = 0;
         let chunksCreated = 0;
 
         // Download and process only files that have changed.
-        for (const file of tree.files) {
+        for (const [index, file] of tree.files.entries()) {
+            reportProgress({
+                phase: 'processing_files',
+                processed: index,
+                total: tree.files.length,
+                downloaded: filesDownloaded,
+            });
+
             const language = analyzer.detectLanguage(file.path);
 
             const decision = reuseDecisions.get(file.path);
@@ -406,6 +446,8 @@ async function runIngestion(
                 input.repo,
                 file.sha
             );
+
+            filesDownloaded++;
 
             // Check the actual downloaded size as well.
             if (buffer.length > MAX_FILE_SIZE_BYTES) {
@@ -456,6 +498,14 @@ async function runIngestion(
                 analysis,
             });
         }
+
+        reportProgress({
+            phase: 'processing_files',
+            processed: tree.files.length,
+            total: tree.files.length,
+            downloaded: filesDownloaded,
+        });
+        reportProgress({ phase: 'persisting' });
 
         // Persist processed files and chunks in one transaction.
         const client = await pool.connect();
@@ -608,6 +658,7 @@ async function runIngestion(
             }
 
             // Resolve after removals so no edge can target a deleted file.
+            reportProgress({ phase: 'resolving_dependencies' });
             analysisSummary.dependencies = await resolveRunDependencies(
                 client,
                 repositoryId,
@@ -625,17 +676,27 @@ async function runIngestion(
                 analysis: analysisSummary,
             };
 
-            await client.query(
+            // Only a run that is still `running` may succeed. If restart
+            // recovery (or anything else) has already marked it failed, its
+            // late results are discarded by rolling back this transaction,
+            // so a failed run is never resurrected with a snapshot.
+            const succeeded = await client.query(
                 `
                 UPDATE analysis_runs
                 SET
                     status = 'succeeded',
                     completed_at = now(),
                     stats = $2::jsonb
-                WHERE id = $1
+                WHERE id = $1 AND status = 'running'
                 `,
                 [analysisRunId, JSON.stringify(stats)]
             );
+
+            if (succeeded.rowCount !== 1) {
+                throw new Error(
+                    `Analysis run ${analysisRunId} is no longer running (it was marked failed, for example by restart recovery); its results were discarded.`
+                );
+            }
 
             await client.query(
                 `
@@ -676,7 +737,9 @@ async function runIngestion(
             analysis: analysisSummary,
         };
     } catch (error) {
-        // Preserve the failed run so indexing errors remain observable.
+        // Preserve the failed run so indexing errors remain observable. A run
+        // already finished (e.g. failed by restart recovery) keeps its status
+        // and message.
         try {
             await pool.query(
                 `
@@ -685,7 +748,7 @@ async function runIngestion(
                     status = 'failed',
                     completed_at = now(),
                     error_summary = $2
-                WHERE id = $1
+                WHERE id = $1 AND status = 'running'
                 `,
                 [
                     analysisRunId,

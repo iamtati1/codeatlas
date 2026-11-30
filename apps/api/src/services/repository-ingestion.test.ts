@@ -36,6 +36,15 @@ const repositoryTree = {
     commitSha: 'commit-sha-1',
 };
 
+/**
+ * Result for statements a test does not stub. Like a real database, marking
+ * the still-running analysis run as succeeded affects exactly one row.
+ */
+function fallbackResult(sql: string) {
+    const marksRunSucceeded = sql.includes('UPDATE analysis_runs') && sql.includes("status = 'succeeded'");
+    return { rowCount: marksRunSucceeded ? 1 : 0, rows: [] };
+}
+
 const queryMock = vi.fn();
 const releaseMock = vi.fn();
 
@@ -94,10 +103,7 @@ describe('ingestRepository', () => {
                 };
             }
 
-            return {
-                rowCount: 0,
-                rows: [],
-            };
+            return fallbackResult(sql);
         });
     });
 
@@ -172,10 +178,7 @@ describe('ingestRepository', () => {
                 };
             }
 
-            return {
-                rowCount: 0,
-                rows: [],
-            };
+            return fallbackResult(sql);
         });
 
         const result = await ingestRepository(pool, {
@@ -244,10 +247,7 @@ describe('ingestRepository', () => {
                 };
             }
 
-            return {
-                rowCount: 0,
-                rows: [],
-            };
+            return fallbackResult(sql);
         });
 
         const result = await ingestRepository(pool, {
@@ -394,7 +394,7 @@ describe('ingestRepository', () => {
                 return { rowCount: 1, rows: [{ id: 'repository-file-id-1' }] };
             }
 
-            return { rowCount: 0, rows: [] };
+            return fallbackResult(sql);
         });
 
         const result = await ingestRepository(pool, {
@@ -494,7 +494,7 @@ describe('ingestRepository', () => {
                     return { rowCount: 1, rows: [{ id: 'repository-file-id-1' }] };
                 }
 
-                return { rowCount: 0, rows: [] };
+                return fallbackResult(sql);
             });
         }
 
@@ -639,5 +639,93 @@ describe('ingestRepository', () => {
                 expect.anything()
             );
         });
+    });
+
+    describe('progress reporting', () => {
+        it('reports phases in order with honest file counts', async () => {
+            githubMocks.getRepositoryFileTree.mockResolvedValue({
+                ...repositoryTree,
+                files: [
+                    { path: 'src/index.ts', sha: 'blob-sha-1', size: 25 },
+                    { path: 'src/huge.ts', sha: 'blob-sha-2', size: 2_000_000 },
+                ],
+            });
+            const events: unknown[] = [];
+
+            await ingestRepository(
+                pool,
+                { ownerUserId: 'user-id-1', owner: 'octocat', repo: 'hello-world' },
+                { onProgress: (event) => events.push(event) }
+            );
+
+            expect(events).toEqual([
+                { phase: 'fetching_repository' },
+                { phase: 'run_created', repositoryId: 'repository-id-1', analysisRunId: 'analysis-run-id-1' },
+                { phase: 'processing_files', processed: 0, total: 2, downloaded: 0 },
+                { phase: 'processing_files', processed: 1, total: 2, downloaded: 1 },
+                // The oversized file is examined but never downloaded.
+                { phase: 'processing_files', processed: 2, total: 2, downloaded: 1 },
+                { phase: 'persisting' },
+                { phase: 'resolving_dependencies' },
+            ]);
+        });
+
+        it('does not report run_created when setup fails', async () => {
+            githubMocks.getPublicRepository.mockRejectedValue(new Error('GitHub unavailable'));
+            const events: unknown[] = [];
+
+            await expect(
+                ingestRepository(
+                    pool,
+                    { ownerUserId: 'user-id-1', owner: 'octocat', repo: 'hello-world' },
+                    { onProgress: (event) => events.push(event) }
+                )
+            ).rejects.toThrow('GitHub unavailable');
+
+            expect(events).toEqual([{ phase: 'fetching_repository' }]);
+        });
+
+        it('keeps ingesting when the progress callback throws', async () => {
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+            try {
+                const result = await ingestRepository(
+                    pool,
+                    { ownerUserId: 'user-id-1', owner: 'octocat', repo: 'hello-world' },
+                    {
+                        onProgress: () => {
+                            throw new Error('listener bug');
+                        },
+                    }
+                );
+
+                expect(result.filesProcessed).toBe(1);
+                expect(queryMock).toHaveBeenCalledWith('COMMIT');
+                expect(errorSpy).toHaveBeenCalledWith('Ingestion progress callback failed:', expect.any(Error));
+            } finally {
+                errorSpy.mockRestore();
+            }
+        });
+    });
+
+    it('rolls back instead of resurrecting a run that is no longer running', async () => {
+        const baseline = queryMock.getMockImplementation()!;
+        queryMock.mockImplementation(async (sql: string, ...rest: unknown[]) =>
+            sql.includes('UPDATE analysis_runs') && sql.includes("status = 'succeeded'")
+                ? { rowCount: 0, rows: [] }
+                : baseline(sql, ...rest)
+        );
+
+        await expect(
+            ingestRepository(pool, { ownerUserId: 'user-id-1', owner: 'octocat', repo: 'hello-world' })
+        ).rejects.toThrow(/no longer running/);
+
+        const statements = queryMock.mock.calls.map(([statement]) => String(statement));
+        expect(statements.at(-1)).not.toBe('COMMIT');
+        expect(statements).toContain('ROLLBACK');
+        expect(pool.query).toHaveBeenCalledWith(
+            expect.stringContaining("WHERE id = $1 AND status = 'running'"),
+            ['analysis-run-id-1', expect.stringContaining('no longer running')]
+        );
     });
 });

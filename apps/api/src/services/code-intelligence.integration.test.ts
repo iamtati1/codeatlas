@@ -157,7 +157,7 @@ function createFixtureRepository(files: Record<string, string | { size: number }
     return {
         repo,
         files: github.repositories.get(repo)!,
-        ingest: (options: { analyzer?: SourceAnalyzer } = {}) =>
+        ingest: (options: Parameters<typeof ingestRepository>[2] = {}) =>
             ingestRepository(schema.pool, { ownerUserId, owner: 'codeatlas', repo }, options),
     };
 }
@@ -796,5 +796,66 @@ describe.skipIf(!TEST_DATABASE_URL)('code intelligence pipeline (PostgreSQL)', (
                 real.dispose();
             }
         });
+    });
+
+    it('never resurrects a run that restart recovery marked failed while it was still ingesting', async () => {
+        const fixture = createFixtureRepository();
+        const first = await fixture.ingest();
+        const firstSymbols = await listSymbols(schema.pool, first.analysisRunId);
+        fixture.files.set('src/types.ts', 'export interface Config {\n    renamed: string;\n}\n');
+
+        const real = createSourceAnalyzer();
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let runId: string | null = null;
+
+        try {
+            const ingestion = fixture.ingest({
+                onProgress: (event) => {
+                    if (event.phase === 'run_created') {
+                        runId = event.analysisRunId;
+                    }
+                },
+                analyzer: {
+                    version: real.version,
+                    detectLanguage: real.detectLanguage,
+                    dispose: () => undefined,
+                    analyze: async (input) => {
+                        await released;
+                        return real.analyze(input);
+                    },
+                },
+            });
+
+            // While ingestion is still analyzing, another process's recovery fails the run.
+            while (!runId) {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+            }
+            await schema.pool.query(
+                "UPDATE analysis_runs SET status = 'failed', completed_at = now(), error_summary = 'Interrupted by recovery' WHERE id = $1",
+                [runId]
+            );
+            release();
+
+            await expect(ingestion).rejects.toThrow(/no longer running/);
+        } finally {
+            real.dispose();
+        }
+
+        const run = await schema.pool.query('SELECT status, error_summary FROM analysis_runs WHERE id = $1', [runId]);
+        expect(run.rows[0]).toEqual({ status: 'failed', error_summary: 'Interrupted by recovery' });
+
+        for (const table of ['symbols', 'module_references', 'file_analyses', 'code_chunks', 'dependency_edges']) {
+            expect(await count(`SELECT count(*) AS n FROM ${table} WHERE analysis_run_id = $1`, [runId]), table).toBe(0);
+        }
+
+        // The late results were discarded: file metadata and the latest snapshot are unchanged.
+        const typesBlob = await schema.pool.query(
+            "SELECT blob_sha FROM repository_files WHERE repository_id = $1 AND path = 'src/types.ts'",
+            [first.repositoryId]
+        );
+        expect(typesBlob.rows[0].blob_sha).toBe(createHash('sha1').update(FIXTURE['src/types.ts']!).digest('hex'));
+        expect((await getLatestSucceededRun(schema.pool, first.repositoryId))?.id).toBe(first.analysisRunId);
+        expect(await listSymbols(schema.pool, first.analysisRunId)).toEqual(firstSymbols);
     });
 });

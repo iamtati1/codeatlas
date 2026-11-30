@@ -5,6 +5,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { RepositoriesPage } from './pages/RepositoriesPage';
 import { RepositoryCodePage } from './pages/RepositoryCodePage';
 import { RepositoryPage } from './pages/RepositoryPage';
+import { RepositorySymbolsPage } from './pages/RepositorySymbolsPage';
 
 export function AppRoutes() {
   return (
@@ -14,6 +15,7 @@ export function AppRoutes() {
         <Route path="repositories" element={<RepositoriesPage />} />
         <Route path="repositories/:repositoryId" element={<RepositoryPage />} />
         <Route path="repositories/:repositoryId/code" element={<RepositoryCodePage />} />
+        <Route path="repositories/:repositoryId/symbols" element={<RepositorySymbolsPage />} />
         <Route path="*" element={<section className="page"><EmptyState title="Page not found" /></section>} />
       </Route>
     </Routes>

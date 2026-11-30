@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router';
 
-/** Overview · Code navigation for one repository. */
+/** Overview · Code · Symbols navigation for one repository. */
 export function RepositoryTabs({ repositoryId }: { repositoryId: string }) {
   const base = `/repositories/${repositoryId}`;
   const className = ({ isActive }: { isActive: boolean }) => `tab ${isActive ? 'active' : ''}`;
@@ -9,6 +9,7 @@ export function RepositoryTabs({ repositoryId }: { repositoryId: string }) {
     <nav className="repository-tabs" aria-label="Repository sections">
       <NavLink to={base} end className={className}>Overview</NavLink>
       <NavLink to={`${base}/code`} className={className}>Code</NavLink>
+      <NavLink to={`${base}/symbols`} className={className}>Symbols</NavLink>
     </nav>
   );
 }

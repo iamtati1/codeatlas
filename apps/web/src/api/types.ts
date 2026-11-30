@@ -56,3 +56,106 @@ export interface Repository {
   latestSucceededRun: RunSummary | null;
   activeJob: IngestionJob | null;
 }
+
+/** The analysis run a response was read from (the latest successful one). */
+export interface Snapshot {
+  runId: string;
+  commitSha: string;
+  completedAt: string | null;
+  analyzerVersion: string;
+}
+
+export type FileStatus =
+  | 'analyzed'
+  | 'skipped'
+  | 'timed_out'
+  | 'failed'
+  | 'binary'
+  | 'empty'
+  | 'oversized'
+  | 'unanalyzed'
+  | 'not_in_snapshot';
+
+export interface DirectoryEntry {
+  type: 'directory' | 'file';
+  name: string;
+  path: string;
+  fileCount?: number;
+  language?: string | null;
+  sizeBytes?: number;
+  status?: FileStatus;
+}
+
+export interface DirectoryListing {
+  snapshot: Snapshot;
+  path: string;
+  entries: DirectoryEntry[];
+  nextCursor: string | null;
+}
+
+export interface FileSymbol {
+  name: string | null;
+  qualifiedName: string;
+  kind: string;
+  startLine: number;
+  endLine: number;
+  startColumn: number;
+  endColumn: number;
+  signature: string | null;
+  exportType: 'none' | 'named' | 'default';
+  modifiers: string[];
+}
+
+export interface FileModuleReference {
+  ordinal: number;
+  kind: string;
+  specifier: string | null;
+  bindings: { name: string; alias: string; isTypeOnly: boolean }[];
+  isTypeOnly: boolean;
+  startLine: number;
+  endLine: number;
+  resolution: 'resolved' | 'unresolved' | 'external' | null;
+  resolvedPath: string | null;
+}
+
+export interface FileDetail {
+  snapshot: Snapshot;
+  file: { path: string; language: string | null; sizeBytes: number; status: FileStatus; contentAvailable: boolean };
+  analysis: {
+    status: string;
+    language: string | null;
+    skipReason: string | null;
+    errorMessage: string | null;
+    symbolCount: number;
+    moduleReferenceCount: number;
+    diagnostics: Record<string, unknown>;
+  } | null;
+  symbols: FileSymbol[];
+  moduleReferences: FileModuleReference[];
+  dependencies: { incoming: number; outgoing: number; unresolved: number; external: number };
+}
+
+export interface FileContent {
+  snapshot: Snapshot;
+  path: string;
+  content: string;
+  sizeBytes: number;
+  lineCount: number;
+}
+
+export interface SymbolSearchResult {
+  path: string;
+  name: string | null;
+  qualifiedName: string;
+  kind: string;
+  startLine: number;
+  endLine: number;
+  signature: string | null;
+  exportType: 'none' | 'named' | 'default';
+}
+
+export interface SymbolSearchPage {
+  snapshot: Snapshot;
+  symbols: SymbolSearchResult[];
+  nextCursor: string | null;
+}

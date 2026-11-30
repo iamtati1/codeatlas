@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, ApiError, inProgressJobId } from '../api/client';
 import type { IngestionJob, Repository } from '../api/types';
+import { RepositoryTabs } from '../components/explorer/RepositoryTabs';
 import { IngestionStatus } from '../components/IngestionStatus';
 import { EmptyState, ErrorState, errorMessage, LoadingState } from '../components/states';
 import { formatDateTime, runLabel, shortSha } from '../lib/format';
@@ -94,6 +95,8 @@ export function RepositoryPage({ pollIntervalMs }: { pollIntervalMs?: number }) 
           <RefreshCw size={16} aria-hidden="true" /> {jobActive ? 'Ingestion in progress' : 'Re-ingest'}
         </button>
       </div>
+
+      <RepositoryTabs repositoryId={repository.id} />
 
       {actionError ? <p className="form-message error" role="alert">{errorMessage(actionError)}</p> : null}
 

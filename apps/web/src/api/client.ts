@@ -1,4 +1,11 @@
-import type { IngestionJob, Repository } from './types';
+import type {
+  DirectoryListing,
+  FileContent,
+  FileDetail,
+  IngestionJob,
+  Repository,
+  SymbolSearchPage,
+} from './types';
 
 export const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
 
@@ -63,7 +70,37 @@ export const api = {
   getIngestion: (jobId: string) => request<{ job: IngestionJob }>(`/api/v1/ingestions/${encodeURIComponent(jobId)}`),
 
   listIngestions: (limit = 20) => request<{ jobs: IngestionJob[] }>(`/api/v1/ingestions?limit=${limit}`),
+
+  getTree: (repositoryId: string, path: string, cursor?: string) =>
+    request<DirectoryListing>(repositoryPath(repositoryId, '/tree', { path: path || undefined, cursor })),
+
+  getFile: (repositoryId: string, path: string) =>
+    request<FileDetail>(repositoryPath(repositoryId, '/files', { path })),
+
+  getFileContent: (repositoryId: string, path: string) =>
+    request<FileContent>(repositoryPath(repositoryId, '/files/content', { path })),
+
+  searchSymbols: (repositoryId: string, query: { q?: string; kind?: string; cursor?: string; limit?: number }) =>
+    request<SymbolSearchPage>(
+      repositoryPath(repositoryId, '/symbols', {
+        q: query.q || undefined,
+        kind: query.kind || undefined,
+        cursor: query.cursor,
+        limit: query.limit === undefined ? undefined : String(query.limit),
+      })
+    ),
 };
+
+function repositoryPath(repositoryId: string, suffix: string, query: Record<string, string | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) {
+      search.set(key, value);
+    }
+  }
+  const queryString = search.toString();
+  return `/api/v1/repositories/${encodeURIComponent(repositoryId)}${suffix}${queryString ? `?${queryString}` : ''}`;
+}
 
 /** The existing job id from a 409 `ingestion_in_progress` error, if that is what this is. */
 export function inProgressJobId(error: unknown): string | null {

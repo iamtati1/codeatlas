@@ -9,6 +9,7 @@ const resolver = createModuleResolver([
     'src/util.ts',
     'src/legacy.js',
     'src/component.tsx',
+    'src/component.jsx',
     'src/types.d.ts',
     'src/data.json',
     'src/styles.css',
@@ -18,6 +19,7 @@ const resolver = createModuleResolver([
     'src/js/a.js',
     'src/js/b.mjs',
     'src/esm/mod.mts',
+    'src/esm/mod.mjs',
     'src/plain',
     'README.md',
     'index.js',
@@ -50,10 +52,29 @@ describe('createModuleResolver', () => {
 
     it('maps TypeScript ESM output extensions back to sources', () => {
         expect(resolve('src/app.ts', './lib/helpers.js')).toEqual({ status: 'resolved', path: 'src/lib/helpers.ts' });
-        expect(resolve('src/app.ts', './component.jsx')).toEqual({ status: 'resolved', path: 'src/component.tsx' });
+    });
+
+    it('prefers the TypeScript source over an existing output file for TypeScript importers', () => {
+        // Both util.ts and util.js exist (e.g. committed build output).
+        expect(resolve('src/app.ts', './util.js')).toEqual({ status: 'resolved', path: 'src/util.ts' });
+        // Both mod.mts and mod.mjs exist.
         expect(resolve('src/app.ts', './esm/mod.mjs')).toEqual({ status: 'resolved', path: 'src/esm/mod.mts' });
-        // An existing .js file wins over the mapping.
-        expect(resolve('src/app.ts', './util.js')).toEqual({ status: 'resolved', path: 'src/util.js' });
+        // Both component.tsx and component.jsx exist.
+        expect(resolve('src/app.ts', './component.jsx')).toEqual({ status: 'resolved', path: 'src/component.tsx' });
+        expect(resolve('src/component.tsx', './util.js')).toEqual({ status: 'resolved', path: 'src/util.ts' });
+    });
+
+    it('falls back to the exact JavaScript path when no TypeScript source exists', () => {
+        expect(resolve('src/app.ts', './legacy.js')).toEqual({ status: 'resolved', path: 'src/legacy.js' });
+        expect(resolve('src/app.ts', './js/b.mjs')).toEqual({ status: 'resolved', path: 'src/js/b.mjs' });
+    });
+
+    it('keeps the exact JavaScript path first for JavaScript importers', () => {
+        expect(resolve('src/legacy.js', './util.js')).toEqual({ status: 'resolved', path: 'src/util.js' });
+        expect(resolve('src/legacy.js', './esm/mod.mjs')).toEqual({ status: 'resolved', path: 'src/esm/mod.mjs' });
+        expect(resolve('src/legacy.js', './component.jsx')).toEqual({ status: 'resolved', path: 'src/component.jsx' });
+        // With no exact match, a JavaScript importer still finds the TypeScript source.
+        expect(resolve('src/legacy.js', './lib/helpers.js')).toEqual({ status: 'resolved', path: 'src/lib/helpers.ts' });
     });
 
     it('resolves directory imports to index files', () => {

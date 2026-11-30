@@ -65,11 +65,17 @@ export function createModuleResolver(repositoryPaths: Iterable<string>): ModuleR
 
             const isDirectoryOnly = specifier.endsWith('/') || specifier === '.' || specifier === '..';
             const base = joined === '.' ? '' : joined.replace(/\/$/, '');
-            const extensions = TYPESCRIPT_IMPORTER.test(importerPath)
+            const isTypeScriptImporter = TYPESCRIPT_IMPORTER.test(importerPath);
+            const extensions = isTypeScriptImporter
                 ? TYPESCRIPT_PROBE_EXTENSIONS
                 : JAVASCRIPT_PROBE_EXTENSIONS;
 
-            for (const candidate of candidatePaths(base, isDirectoryOnly, extensions)) {
+            for (const candidate of candidatePaths(
+                base,
+                isDirectoryOnly,
+                extensions,
+                isTypeScriptImporter
+            )) {
                 if (paths.has(candidate)) {
                     return { status: 'resolved', path: candidate };
                 }
@@ -89,23 +95,32 @@ export function isRelativeSpecifier(specifier: string): boolean {
     );
 }
 
-/** Candidate repository paths in priority order. */
+/**
+ * Candidate repository paths in priority order.
+ *
+ * For `./x.js` (and `.jsx`/`.mjs`/`.cjs`), a TypeScript importer means the
+ * TypeScript source, as `tsc` does: `x.ts`, `x.tsx`, `x.d.ts` come before an
+ * exact `x.js`, which remains the fallback. JavaScript importers keep the
+ * exact path first.
+ */
 function candidatePaths(
     base: string,
     isDirectoryOnly: boolean,
-    extensions: readonly string[]
+    extensions: readonly string[],
+    preferTypeScriptSources: boolean
 ): string[] {
     const candidates: string[] = [];
 
     if (!isDirectoryOnly && base.length > 0) {
-        candidates.push(base);
-
         const outputExtension = posix.extname(base);
-        const sourceExtensions = TYPESCRIPT_SOURCE_FOR_OUTPUT_EXTENSION[outputExtension];
+        const sourceExtensions = TYPESCRIPT_SOURCE_FOR_OUTPUT_EXTENSION[outputExtension] ?? [];
+        const stem = base.slice(0, base.length - outputExtension.length);
+        const typeScriptSources = sourceExtensions.map((extension) => stem + extension);
 
-        if (sourceExtensions) {
-            const stem = base.slice(0, -outputExtension.length);
-            candidates.push(...sourceExtensions.map((extension) => stem + extension));
+        if (preferTypeScriptSources) {
+            candidates.push(...typeScriptSources, base);
+        } else {
+            candidates.push(base, ...typeScriptSources);
         }
 
         candidates.push(...extensions.map((extension) => base + extension));

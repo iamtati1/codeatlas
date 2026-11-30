@@ -11,7 +11,6 @@ import {
 } from './content-processor.js';
 import { createCodeChunks } from './chunker.js';
 import {
-    ANALYZER_VERSION,
     createSourceAnalyzer,
     type AnalysisResult,
     type LanguageId,
@@ -41,9 +40,14 @@ export interface IngestRepositoryOptions {
 }
 
 export interface IngestionAnalysisSummary {
+    /** The `version` of the analyzer that produced this run. */
     analyzerVersion: string;
     /** False when the previous successful run used another analyzer version, forcing re-analysis. */
     reusedPreviousAnalysis: boolean;
+    /** Unchanged files downloaded again because their previous outcome was `failed` or `timed_out`. */
+    filesRetried: number;
+    /** Unchanged text files downloaded again because the previous snapshot has no outcome for them. */
+    filesMissingFromSnapshot: number;
     filesAnalyzed: number;
     filesSkippedByAnalyzer: number;
     filesTimedOut: number;
@@ -74,7 +78,20 @@ interface ExistingFile {
     id: string;
     blob_sha: string | null;
     content_sha256: string | null;
+    is_binary: boolean;
+    /** BIGINT: node-postgres returns it as a string. */
+    size_bytes: string | number;
 }
+
+/**
+ * How a file in the current tree relates to the previous successful snapshot:
+ * - reuse:   unchanged and the previous snapshot holds a reusable result;
+ *            its chunks and analysis are copied forward
+ * - changed: new, modified, or not reusable for this analyzer version
+ * - retry:   unchanged, but its previous outcome was `failed` or `timed_out`
+ * - missing: unchanged text file with no outcome in the previous snapshot
+ */
+type FileReuseDecision = 'reuse' | 'changed' | 'retry' | 'missing';
 
 interface PreparedFile {
     path: string;
@@ -133,6 +150,7 @@ async function runIngestion(
     let repositoryId: string;
     let analysisRunId: string;
     let previousRun: { id: string; analyzer_version: string } | null = null;
+    const previousOutcomes = new Map<string, string>();
 
     const existingFiles = new Map<string, ExistingFile>();
 
@@ -191,7 +209,7 @@ async function runIngestion(
 
         const existingFileResult = await setupClient.query(
             `
-            SELECT id, path, blob_sha, content_sha256
+            SELECT id, path, blob_sha, content_sha256, is_binary, size_bytes
             FROM repository_files
             WHERE repository_id = $1
             `,
@@ -203,6 +221,8 @@ async function runIngestion(
                 id: file.id,
                 blob_sha: file.blob_sha,
                 content_sha256: file.content_sha256,
+                is_binary: file.is_binary,
+                size_bytes: file.size_bytes,
             });
         }
 
@@ -222,6 +242,23 @@ async function runIngestion(
 
         previousRun = previousRunResult.rows[0] ?? null;
 
+        // Outcomes in that snapshot decide which unchanged files can be reused
+        // and which must be retried.
+        if (previousRun) {
+            const outcomeResult = await setupClient.query(
+                `
+                SELECT repository_file_id, status
+                FROM file_analyses
+                WHERE analysis_run_id = $1
+                `,
+                [previousRun.id]
+            );
+
+            for (const outcome of outcomeResult.rows) {
+                previousOutcomes.set(outcome.repository_file_id, outcome.status);
+            }
+        }
+
         const analysisRunResult = await setupClient.query(
             `
             INSERT INTO analysis_runs (
@@ -234,7 +271,7 @@ async function runIngestion(
             VALUES ($1, $2, $3, 'running', now())
             RETURNING id
             `,
-            [repositoryId, tree.commitSha, ANALYZER_VERSION]
+            [repositoryId, tree.commitSha, analyzer.version]
         );
 
         analysisRunId = analysisRunResult.rows[0].id;
@@ -252,21 +289,57 @@ async function runIngestion(
         setupClient.release();
     }
 
-    // Files analyzed by an older analyzer version must be re-downloaded and
+    // Files analyzed by another analyzer version must be re-downloaded and
     // re-analyzed rather than having stale analysis copied forward.
     const reusePreviousAnalysis =
-        previousRun === null || previousRun.analyzer_version === ANALYZER_VERSION;
+        previousRun === null || previousRun.analyzer_version === analyzer.version;
 
-    const isUnchanged = (existingFile: ExistingFile | undefined, blobSha: string) =>
-        reusePreviousAnalysis &&
-        existingFile?.blob_sha === blobSha &&
-        existingFile.content_sha256 !== null;
+    const decideReuse = (
+        existingFile: ExistingFile | undefined,
+        blobSha: string
+    ): FileReuseDecision => {
+        if (
+            !reusePreviousAnalysis ||
+            !existingFile ||
+            existingFile.blob_sha !== blobSha ||
+            existingFile.content_sha256 === null
+        ) {
+            return 'changed';
+        }
+
+        // No previous snapshot: keep the original first-ingestion behaviour.
+        if (previousRun === null) {
+            return 'reuse';
+        }
+
+        // Binary and empty files are never analyzed, so they have no outcome.
+        if (existingFile.is_binary || Number(existingFile.size_bytes) === 0) {
+            return 'reuse';
+        }
+
+        const outcome = previousOutcomes.get(existingFile.id);
+
+        if (outcome === 'analyzed' || outcome === 'skipped') {
+            return 'reuse';
+        }
+
+        return outcome === 'failed' || outcome === 'timed_out' ? 'retry' : 'missing';
+    };
+
+    // Decided once per file, so the download loop and every copy-forward step
+    // agree on which files come from the previous snapshot.
+    const reuseDecisions = new Map(
+        tree.files.map((file) => [file.path, decideReuse(existingFiles.get(file.path), file.sha)])
+    );
+    const isReused = (path: string) => reuseDecisions.get(path) === 'reuse';
 
     try {
         const preparedFiles: PreparedFile[] = [];
         const analysisSummary: IngestionAnalysisSummary = {
-            analyzerVersion: ANALYZER_VERSION,
+            analyzerVersion: analyzer.version,
             reusedPreviousAnalysis: reusePreviousAnalysis,
+            filesRetried: 0,
+            filesMissingFromSnapshot: 0,
             filesAnalyzed: 0,
             filesSkippedByAnalyzer: 0,
             filesTimedOut: 0,
@@ -292,12 +365,19 @@ async function runIngestion(
 
         // Download and process only files that have changed.
         for (const file of tree.files) {
-            const existingFile = existingFiles.get(file.path);
             const language = analyzer.detectLanguage(file.path);
 
-            if (isUnchanged(existingFile, file.sha)) {
+            const decision = reuseDecisions.get(file.path);
+
+            if (decision === 'reuse') {
                 filesSkipped++;
                 continue;
+            }
+
+            if (decision === 'retry') {
+                analysisSummary.filesRetried++;
+            } else if (decision === 'missing') {
+                analysisSummary.filesMissingFromSnapshot++;
             }
 
             // Skip oversized files before downloading them.
@@ -355,8 +435,8 @@ async function runIngestion(
                 binaryFiles++;
             }
 
-            // Analysis never throws: per-file failures come back as results
-            // and are recorded, so one bad file cannot fail the run.
+            // Per-file analysis failures (including an analyzer that throws)
+            // are recorded as results, so one bad file cannot fail the run.
             const analysis = processed.content !== null
                 ? await analyzeFile(analyzer, file.path, processed.content, language)
                 : null;
@@ -466,78 +546,50 @@ async function runIngestion(
                 }
             }
 
-            // Copy chunks for unchanged files into this analysis run.
-            // This gives each successful run a complete repository snapshot
-            // without downloading unchanged source files again.
-            for (const file of tree.files) {
-                if (!existingFiles.has(file.path)) {
-                    continue;
+            // Copy chunks and analysis for reused files into this run, both
+            // from the one snapshot captured during setup (never a second
+            // "latest successful run" lookup), so every successful run is a
+            // complete, single-source snapshot without re-downloading files.
+            if (previousRun) {
+                const reusedFiles = tree.files
+                    .filter((file) => isReused(file.path))
+                    .map((file) => existingFiles.get(file.path)!);
+
+                for (const existingFile of reusedFiles) {
+                    await client.query(
+                        `
+                        INSERT INTO code_chunks (
+                            repository_file_id,
+                            analysis_run_id,
+                            chunk_index,
+                            start_line,
+                            end_line,
+                            content,
+                            content_sha256,
+                            metadata
+                        )
+                        SELECT
+                            c.repository_file_id,
+                            $2,
+                            c.chunk_index,
+                            c.start_line,
+                            c.end_line,
+                            c.content,
+                            c.content_sha256,
+                            c.metadata
+                        FROM code_chunks c
+                        WHERE c.repository_file_id = $1
+                          AND c.analysis_run_id = $3
+                        `,
+                        [existingFile.id, analysisRunId, previousRun.id]
+                    );
                 }
-
-                const existingFile = existingFiles.get(file.path)!;
-
-                // Same predicate as the download loop: a file re-processed
-                // there already has fresh chunks in this run.
-                if (!isUnchanged(existingFile, file.sha)) {
-                    continue;
-                }
-
-                await client.query(
-                    `
-
-INSERT INTO code_chunks (
-    repository_file_id,
-    analysis_run_id,
-    chunk_index,
-    start_line,
-    end_line,
-    content,
-    content_sha256,
-    metadata
-)
-SELECT
-    c.repository_file_id,
-    $2,
-    c.chunk_index,
-    c.start_line,
-    c.end_line,
-    c.content,
-    c.content_sha256,
-    c.metadata
-FROM code_chunks c
-WHERE c.repository_file_id = $1
-  AND c.analysis_run_id = (
-      SELECT previous_run.id
-      FROM analysis_runs previous_run
-      WHERE previous_run.repository_id = (
-          SELECT repository_id
-          FROM repository_files
-          WHERE id = $1
-      )
-      AND previous_run.status = 'succeeded'
-      ORDER BY
-          previous_run.completed_at DESC NULLS LAST,
-          previous_run.created_at DESC
-      LIMIT 1
-  )
-
-                    `,
-                    [existingFile.id, analysisRunId]
-                );
-            }
-
-            // Carry the analysis of unchanged files forward from the same run
-            // their chunks come from.
-            if (previousRun && reusePreviousAnalysis) {
-                const unchangedFileIds = tree.files
-                    .filter((file) => isUnchanged(existingFiles.get(file.path), file.sha))
-                    .map((file) => existingFiles.get(file.path)!.id);
 
                 await copyFileAnalysesForward(
                     client,
                     previousRun.id,
                     analysisRunId,
-                    unchangedFileIds
+                    reusedFiles.map((existingFile) => existingFile.id)
                 );
             }
 

@@ -144,8 +144,24 @@ describe('ingestRepository', () => {
                             path: 'src/index.ts',
                             blob_sha: 'blob-sha-1',
                             content_sha256: 'existing-content-hash',
+                            is_binary: false,
+                            size_bytes: '25',
                         },
                     ],
+                };
+            }
+
+            if (sql.includes('SELECT id, analyzer_version')) {
+                return {
+                    rowCount: 1,
+                    rows: [{ id: 'previous-run-id-1', analyzer_version: ANALYZER_VERSION }],
+                };
+            }
+
+            if (sql.includes('SELECT repository_file_id, status')) {
+                return {
+                    rowCount: 1,
+                    rows: [{ repository_file_id: 'repository-file-id-1', status: 'analyzed' }],
                 };
             }
 
@@ -173,10 +189,22 @@ describe('ingestRepository', () => {
 
         expect(githubMocks.getGitHubBlobContent).not.toHaveBeenCalled();
 
+        // Chunks and analysis are both copied from the exact previous run
+        // captured during setup.
         expect(queryMock).toHaveBeenCalledWith(
             expect.stringContaining('INSERT INTO code_chunks'),
-            ['repository-file-id-1', 'analysis-run-id-2']
+            ['repository-file-id-1', 'analysis-run-id-2', 'previous-run-id-1']
         );
+        expect(queryMock).toHaveBeenCalledWith(
+            expect.stringContaining('INSERT INTO symbols'),
+            ['previous-run-id-1', 'analysis-run-id-2', ['repository-file-id-1']]
+        );
+
+        // The latest successful run is looked up once, during setup only.
+        const latestRunLookups = queryMock.mock.calls.filter(([statement]) =>
+            /SELECT[\s\S]+FROM analysis_runs/.test(String(statement))
+        );
+        expect(latestRunLookups).toHaveLength(1);
     });
 
     it('downloads and processes files that have changed', async () => {
@@ -419,5 +447,197 @@ describe('ingestRepository', () => {
             expect.stringContaining('INSERT INTO file_analyses'),
             expect.arrayContaining(['analysis-run-id-1', 'repository-file-id-1', 'skipped', 'minified'])
         );
+    });
+
+    describe('analyzer version and selective reuse', () => {
+        interface MockState {
+            previousRun?: { id: string; analyzer_version: string } | null;
+            existingFile?: Record<string, unknown> | null;
+            outcomes?: { repository_file_id: string; status: string }[];
+        }
+
+        const existingTextFile = {
+            id: 'repository-file-id-1',
+            path: 'src/index.ts',
+            blob_sha: 'blob-sha-1',
+            content_sha256: 'existing-content-hash',
+            is_binary: false,
+            size_bytes: '25',
+        };
+
+        function mockDatabase(state: MockState) {
+            queryMock.mockImplementation(async (sql: string) => {
+                if (sql.includes('INSERT INTO repositories')) {
+                    return { rowCount: 1, rows: [{ id: 'repository-id-1' }] };
+                }
+
+                if (sql.includes('SELECT id, path, blob_sha')) {
+                    const rows = state.existingFile === null ? [] : [state.existingFile ?? existingTextFile];
+                    return { rowCount: rows.length, rows };
+                }
+
+                if (sql.includes('SELECT id, analyzer_version')) {
+                    const rows = state.previousRun ? [state.previousRun] : [];
+                    return { rowCount: rows.length, rows };
+                }
+
+                if (sql.includes('SELECT repository_file_id, status')) {
+                    const rows = state.outcomes ?? [];
+                    return { rowCount: rows.length, rows };
+                }
+
+                if (sql.includes('INSERT INTO analysis_runs')) {
+                    return { rowCount: 1, rows: [{ id: 'analysis-run-id-5' }] };
+                }
+
+                if (sql.includes('INSERT INTO repository_files')) {
+                    return { rowCount: 1, rows: [{ id: 'repository-file-id-1' }] };
+                }
+
+                return { rowCount: 0, rows: [] };
+            });
+        }
+
+        function customAnalyzer(version: string) {
+            return {
+                version,
+                detectLanguage: vi.fn(() => 'typescript' as const),
+                analyze: vi.fn(async () => ({
+                    status: 'skipped' as const,
+                    reason: 'minified' as const,
+                    language: 'typescript' as const,
+                })),
+                dispose: vi.fn(),
+            };
+        }
+
+        const ingest = (analyzer?: ReturnType<typeof customAnalyzer>) =>
+            ingestRepository(
+                pool,
+                { ownerUserId: 'user-id-1', owner: 'octocat', repo: 'hello-world' },
+                analyzer ? { analyzer } : {}
+            );
+
+        it('records the injected analyzer version on the run and in the summary', async () => {
+            mockDatabase({ existingFile: null });
+            const analyzer = customAnalyzer('custom-analyzer@7');
+
+            const result = await ingest(analyzer);
+
+            expect(queryMock).toHaveBeenCalledWith(
+                expect.stringContaining('INSERT INTO analysis_runs'),
+                ['repository-id-1', 'commit-sha-1', 'custom-analyzer@7']
+            );
+            expect(result.analysis.analyzerVersion).toBe('custom-analyzer@7');
+        });
+
+        it('reuses analysis from a previous run made by the same injected analyzer version', async () => {
+            mockDatabase({
+                previousRun: { id: 'previous-run-id-1', analyzer_version: 'custom-analyzer@7' },
+                outcomes: [{ repository_file_id: 'repository-file-id-1', status: 'analyzed' }],
+            });
+            const analyzer = customAnalyzer('custom-analyzer@7');
+
+            const result = await ingest(analyzer);
+
+            expect(result.analysis.reusedPreviousAnalysis).toBe(true);
+            expect(result.filesSkipped).toBe(1);
+            expect(analyzer.analyze).not.toHaveBeenCalled();
+            expect(githubMocks.getGitHubBlobContent).not.toHaveBeenCalled();
+        });
+
+        it('re-analyzes when the injected analyzer version differs from the previous run', async () => {
+            mockDatabase({
+                previousRun: { id: 'previous-run-id-1', analyzer_version: ANALYZER_VERSION },
+                outcomes: [{ repository_file_id: 'repository-file-id-1', status: 'analyzed' }],
+            });
+            const analyzer = customAnalyzer('custom-analyzer@8');
+
+            const result = await ingest(analyzer);
+
+            expect(result.analysis.reusedPreviousAnalysis).toBe(false);
+            expect(result.filesProcessed).toBe(1);
+            expect(analyzer.analyze).toHaveBeenCalledTimes(1);
+            expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+            ['failed', { filesRetried: 1, filesMissingFromSnapshot: 0 }],
+            ['timed_out', { filesRetried: 1, filesMissingFromSnapshot: 0 }],
+            [null, { filesRetried: 0, filesMissingFromSnapshot: 1 }],
+        ] as const)(
+            'downloads an unchanged text file whose previous outcome is %s again',
+            async (previousStatus, counters) => {
+                mockDatabase({
+                    previousRun: { id: 'previous-run-id-1', analyzer_version: ANALYZER_VERSION },
+                    outcomes: previousStatus
+                        ? [{ repository_file_id: 'repository-file-id-1', status: previousStatus }]
+                        : [],
+                });
+
+                const result = await ingest();
+
+                expect(result.filesProcessed).toBe(1);
+                expect(result.filesSkipped).toBe(0);
+                expect(result.analysis).toMatchObject(counters);
+                expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith('octocat', 'hello-world', 'blob-sha-1');
+
+                // The retried file is not also copied forward.
+                expect(queryMock).not.toHaveBeenCalledWith(
+                    expect.stringContaining('INSERT INTO code_chunks'),
+                    expect.arrayContaining(['previous-run-id-1'])
+                );
+            }
+        );
+
+        it.each([
+            ['skipped', 'skipped'],
+            ['analyzed', 'analyzed'],
+        ])('reuses an unchanged text file whose previous outcome is %s', async (_label, status) => {
+            mockDatabase({
+                previousRun: { id: 'previous-run-id-1', analyzer_version: ANALYZER_VERSION },
+                outcomes: [{ repository_file_id: 'repository-file-id-1', status }],
+            });
+
+            const result = await ingest();
+
+            expect(result.filesSkipped).toBe(1);
+            expect(result.analysis).toMatchObject({ filesRetried: 0, filesMissingFromSnapshot: 0 });
+            expect(githubMocks.getGitHubBlobContent).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['binary', { is_binary: true, size_bytes: '4' }],
+            ['empty', { is_binary: false, size_bytes: '0' }],
+        ])('reuses an unchanged %s file that has no analysis outcome', async (_label, metadata) => {
+            mockDatabase({
+                previousRun: { id: 'previous-run-id-1', analyzer_version: ANALYZER_VERSION },
+                existingFile: { ...existingTextFile, ...metadata },
+                outcomes: [],
+            });
+
+            const result = await ingest();
+
+            expect(result.filesSkipped).toBe(1);
+            expect(result.analysis).toMatchObject({ filesRetried: 0, filesMissingFromSnapshot: 0 });
+            expect(githubMocks.getGitHubBlobContent).not.toHaveBeenCalled();
+        });
+
+        it('keeps first-ingestion behaviour when there is no previous successful run', async () => {
+            mockDatabase({ previousRun: null, outcomes: [] });
+
+            const result = await ingest();
+
+            expect(result.filesSkipped).toBe(1);
+            expect(result.analysis).toMatchObject({ filesRetried: 0, filesMissingFromSnapshot: 0 });
+            expect(queryMock).not.toHaveBeenCalledWith(
+                expect.stringContaining('SELECT repository_file_id, status'),
+                expect.anything()
+            );
+            expect(queryMock).not.toHaveBeenCalledWith(
+                expect.stringContaining('INSERT INTO code_chunks'),
+                expect.anything()
+            );
+        });
     });
 });

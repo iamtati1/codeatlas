@@ -10,6 +10,14 @@ import pg from 'pg';
  */
 export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL;
 
+// CI sets REQUIRE_DATABASE_TESTS so a missing database fails the run
+// instead of silently skipping every PostgreSQL suite.
+if (process.env.REQUIRE_DATABASE_TESTS === 'true' && !TEST_DATABASE_URL) {
+    throw new Error(
+        'REQUIRE_DATABASE_TESTS is set but TEST_DATABASE_URL is not: the PostgreSQL integration tests cannot run.'
+    );
+}
+
 export const MIGRATIONS = [
     '001_initial_schema.sql',
     '002_allow_pending_content_hashes.sql',

@@ -8,16 +8,16 @@ Repository ingestion analyzes each downloaded source file with the AST analyzer 
 
 1. **Setup transaction.**
    - Upsert the repository and load its existing files.
-   - Find the latest `succeeded` run.
-   - Create a `running` analysis run whose `analyzer_version` is `ANALYZER_VERSION`.
-2. **Per file, outside any transaction:**
-   - A file is *unchanged* when its blob SHA matches and its content hash is known. Unchanged files are skipped, **unless** the previous successful run used a different analyzer version; then every file is downloaded and analyzed again.
-   - Changed files are downloaded, hashed, and chunked as before.
+   - Find the latest `succeeded` run, the *previous snapshot*, and load its per-file outcomes from `file_analyses`. This is the only lookup of that run: every later copy uses the ID captured here.
+   - Create a `running` analysis run whose `analyzer_version` is the analyzer's `version` (`ANALYZER_VERSION` for the default analyzer; an injected analyzer records its own).
+2. **Per file, outside any transaction.** Each file in the tree gets exactly one reuse decision (see [Reuse and retries](#reuse-and-retries)):
+   - Files that are reused are not downloaded.
+   - All other files are downloaded, hashed, and chunked.
    - Text files are then passed to `analyzer.analyze()`.
 3. **One persist transaction:**
    1. Upsert changed files, now including `repository_files.language`, and write their chunks.
    2. Write each analyzed file's analysis (`services/analysis-persistence.ts`): one `file_analyses` row, then its `symbols` and `module_references`.
-   3. Copy chunks and analysis rows for unchanged files from the previous successful run.
+   3. For reused files, copy chunks **and** analysis rows (outcomes, symbols, module references) from the previous snapshot captured in step 1.
    4. Delete files that disappeared from a complete (non-truncated) tree. This cascades to their rows.
    5. Resolve every module reference in the run and write `dependency_edges` (`services/dependency-persistence.ts`).
    6. Mark the run `succeeded` with stats, including `stats.analysis`.
@@ -36,7 +36,27 @@ Retrieval: `services/code-intelligence-queries.ts` provides `getLatestSucceededR
 | `dependency_edges` | (run, source file, target file) | Kind `imports`, confidence 1.0. `metadata` holds `referenceKinds`, `specifiers`, `lines`, `referenceCount`, and `typeOnly` (true only if every contributing reference is type-only). |
 
 **Snapshots.**
-- Every successful run is complete: unchanged files' rows are copied forward, like `code_chunks`.
+- Every successful run is complete: reused files' rows are copied forward, like `code_chunks`.
+- A run never mixes data from different previous runs. Chunks and analysis are both copied from the single snapshot ID captured during setup.
+
+## Reuse and retries
+
+A file is **reused**, meaning not downloaded, with its chunks and analysis copied forward, only if all of these hold:
+
+1. The previous snapshot was made by the same analyzer `version`. If not, every file is downloaded and analyzed again (`stats.analysis.reusedPreviousAnalysis = false`).
+2. Its blob SHA is unchanged and its content hash is known.
+3. One of these is true:
+   - its outcome in the previous snapshot is `analyzed` or `skipped`
+   - it is binary or empty; these are never analyzed, so they have no outcome to check
+
+An unchanged file that fails rule 3 is downloaded and analyzed again:
+
+| Previous snapshot has | Counted in `stats.analysis` as |
+|---|---|
+| a `failed` or `timed_out` outcome | `filesRetried` |
+| no outcome for this text file (for example, it was missing from a truncated tree) | `filesMissingFromSnapshot` |
+
+Each file is counted at most once. When a repository has no previous successful run, unchanged files are treated as before (skipped, with nothing to copy).
 - Earlier runs are left untouched, so they stay readable as history.
 - The current state is the repository's latest `succeeded` run.
 
@@ -56,12 +76,13 @@ Retrieval: `services/code-intelligence-queries.ts` provides `getLatestSucceededR
    | Anything else (`react`, `@scope/pkg`, `node:fs`, `#internal`, `@/alias`) | `external`, never looked up |
 
 3. **Candidates for a relative specifier**, tried in order. The first path that exists in the repository wins.
-   1. The exact path (`./styles.css`, `./data.json`, `./file`).
-   2. For `.js`/`.jsx`/`.mjs`/`.cjs`, the TypeScript sources of that output: `.ts`/`.tsx`/`.d.ts`, `.tsx`, `.mts`/`.d.mts`, `.cts`/`.d.cts`.
-   3. The path plus an extension:
+   1. The exact path (`./styles.css`, `./data.json`, `./file`), and, for a `.js`/`.jsx`/`.mjs`/`.cjs` specifier, the TypeScript sources of that output (`.ts`/`.tsx`/`.d.ts`, `.tsx`, `.mts`/`.d.mts`, `.cts`/`.d.cts`):
+      - **TypeScript importers** try the TypeScript sources first, as `tsc` does: `import './util.js'` resolves to `util.ts` even when a compiled `util.js` is committed next to it. The exact `.js` path is the fallback.
+      - **JavaScript importers** try the exact path first, then the TypeScript sources.
+   2. The path plus an extension:
       - TypeScript importers (`.ts`, `.tsx`, `.mts`, `.cts`) try `.ts .tsx .d.ts .js .jsx .json`.
       - JavaScript importers try `.js .jsx .mjs .cjs .ts .tsx .d.ts .json`.
-   4. The directory's `index` file, with the same extension list. A trailing `/`, `.` or `..` resolves to the directory only.
+   3. The directory's `index` file, with the same extension list. A trailing `/`, `.` or `..` resolves to the directory only.
 
    Matching is case-sensitive, and the path is normalized first (`a/../b`, `//`).
 4. **Edges.**
@@ -89,9 +110,7 @@ Retrieval: `services/code-intelligence-queries.ts` provides `getLatestSucceededR
 
 **Event loop.** Analysis is synchronous per file, but bounded by the 2 s parse timeout and the 5,000-symbol limit. Network downloads between files yield to the event loop. Ingestion has no HTTP trigger or job runner yet. When one is added, run ingestion in the background (or move analysis to a worker thread) rather than inside a request.
 
-**Copy-forward caveats.**
-- An unchanged file whose previous outcome was `failed` or `timed_out` keeps that outcome until the file changes or the analyzer version changes.
-- When GitHub returns a truncated tree, files missing from it are neither deleted nor copied forward, so that run's snapshot omits their chunks and analysis. They still count as resolution targets, and chunks already behaved this way.
+**Truncated trees.** When GitHub returns a truncated tree, files missing from it are neither deleted nor copied forward, so that run's snapshot omits their chunks and analysis. They still count as resolution targets. The next complete run re-analyzes them (`filesMissingFromSnapshot`).
 
 ## Database setup
 
@@ -110,10 +129,10 @@ Migration 003 aborts, changing nothing, if any `symbols` row has no `analysis_ru
 
 | Suite | Runs where | Covers |
 |---|---|---|
-| `services/module-resolver.test.ts` | Always | Resolver rules |
-| `services/repository-ingestion.test.ts` | Always | Ingestion wiring against a mocked pool |
+| `services/module-resolver.test.ts` | Always | Resolver rules, including TypeScript/JavaScript precedence |
+| `services/repository-ingestion.test.ts` | Always | Ingestion wiring against a mocked pool: analyzer version, reuse and retry decisions, single-snapshot copy-forward |
 | `database/migrations.integration.test.ts` | Needs PostgreSQL | Migration on existing data, guard, rollback, constraints |
-| `services/code-intelligence.integration.test.ts` | Needs PostgreSQL | Full pipeline with a fixture repository and an in-memory GitHub |
+| `services/code-intelligence.integration.test.ts` | Needs PostgreSQL | Full pipeline with a fixture repository and an in-memory GitHub, including retries, missing-snapshot files, newly resolvable imports, download failures, and analyzer versions |
 
 The PostgreSQL suites run only when `TEST_DATABASE_URL` points at a dedicated test database. Each test file creates and drops its own schema.
 
@@ -123,4 +142,6 @@ psql -d codeatlas_test -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
 TEST_DATABASE_URL=postgresql://localhost:5432/codeatlas_test npm test
 ```
 
-Without the variable, those suites are reported as skipped. CI does not provision PostgreSQL yet.
+Without the variable, those suites are reported as skipped locally.
+
+**CI.** `.github/workflows/ci.yml` starts a `postgres:16` service and sets `TEST_DATABASE_URL`, so `npm test` runs every suite. It also sets `REQUIRE_DATABASE_TESTS=true`, which makes the database test files fail at load time instead of skipping if the URL is ever missing. The workflow runs on pushes and pull requests for `main` and `draft`.

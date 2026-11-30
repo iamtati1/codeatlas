@@ -293,3 +293,130 @@ describe.skipIf(!TEST_DATABASE_URL)('migration 003 constraints (PostgreSQL)', ()
         );
     });
 });
+
+describe.skipIf(!TEST_DATABASE_URL)('migration 004 ingestion jobs (PostgreSQL)', () => {
+    let schema: TestSchema | undefined;
+
+    afterEach(async () => {
+        await schema?.dispose();
+        schema = undefined;
+    });
+
+    async function schemaThrough003() {
+        schema = await createTestSchema({
+            migrations: [
+                '001_initial_schema.sql',
+                '002_allow_pending_content_hashes.sql',
+                '003_persistent_code_intelligence.sql',
+            ],
+        });
+        return schema;
+    }
+
+    async function migratedWithUsers() {
+        schema = await createTestSchema();
+        const seeded = await seedLegacyData(schema.pool);
+        const users = await schema.pool.query('SELECT id FROM users');
+        const other = await schema.pool.query(
+            "INSERT INTO users (email) VALUES ('other@example.test') RETURNING id"
+        );
+        return { pool: schema.pool, ownerId: users.rows[0].id as string, otherId: other.rows[0].id as string, ...seeded };
+    }
+
+    const insertJob = (
+        pool: TestSchema['pool'],
+        ownerId: string,
+        repo: { owner: string; name: string },
+        status = 'queued'
+    ) =>
+        pool.query(
+            `INSERT INTO ingestion_jobs (owner_user_id, github_owner, github_repo, status, started_at, completed_at, error_summary)
+             VALUES ($1, $2, $3, $4::ingestion_job_status,
+                     CASE WHEN $4::text <> 'queued' THEN now() END,
+                     CASE WHEN $4::text IN ('succeeded', 'failed') THEN now() END,
+                     CASE WHEN $4::text = 'failed' THEN 'boom' END)
+             RETURNING id`,
+            [ownerId, repo.owner, repo.name, status]
+        );
+
+    it('applies on top of migrations 001–003 and preserves every existing row', async () => {
+        const { pool, applyMigration } = await schemaThrough003();
+        await seedLegacyData(pool);
+        const before = await snapshotLegacyTables(pool);
+
+        await applyMigration('004_ingestion_jobs.sql');
+
+        expect(await snapshotLegacyTables(pool)).toEqual(before);
+        expect(await tableExists(pool, 'ingestion_jobs')).toBe(true);
+    });
+
+    it('allows one active job per owner and repository, case-insensitively', async () => {
+        const { pool, ownerId, otherId } = await migratedWithUsers();
+
+        await insertJob(pool, ownerId, { owner: 'Octo', name: 'Repo' });
+        await expect(insertJob(pool, ownerId, { owner: 'octo', name: 'REPO' })).rejects.toThrow(
+            /ingestion_jobs_one_active_per_repository/
+        );
+        await expect(insertJob(pool, ownerId, { owner: 'octo', name: 'repo' }, 'running')).rejects.toThrow(
+            /ingestion_jobs_one_active_per_repository/
+        );
+
+        // Other owners, other repositories, and finished jobs are unaffected.
+        await insertJob(pool, otherId, { owner: 'octo', name: 'repo' });
+        await insertJob(pool, ownerId, { owner: 'octo', name: 'other' });
+        await insertJob(pool, ownerId, { owner: 'octo', name: 'repo' }, 'succeeded');
+        await insertJob(pool, ownerId, { owner: 'octo', name: 'repo' }, 'failed');
+    });
+
+    it('enforces status invariants', async () => {
+        const { pool, ownerId } = await migratedWithUsers();
+        const raw = (status: string, startedAt: boolean, completedAt: boolean, error: string | null) =>
+            pool.query(
+                `INSERT INTO ingestion_jobs (owner_user_id, github_owner, github_repo, status, started_at, completed_at, error_summary)
+                 VALUES ($1, 'o', $2, $3, CASE WHEN $4 THEN now() END, CASE WHEN $5 THEN now() END, $6)`,
+                [ownerId, `r-${Math.random()}`, status, startedAt, completedAt, error]
+            );
+
+        await expect(raw('failed', true, true, null)).rejects.toThrow(/check constraint/);
+        await expect(raw('succeeded', true, false, null)).rejects.toThrow(/check constraint/);
+        await expect(raw('running', false, false, null)).rejects.toThrow(/check constraint/);
+        await expect(raw('queued', false, false, 'error')).rejects.toThrow(/check constraint/);
+        await raw('running', true, false, null);
+        await raw('failed', true, true, 'boom');
+    });
+
+    it('detaches jobs from deleted repositories and runs, and deletes them with their owner', async () => {
+        const { pool, ownerId, repositoryId, runId } = await migratedWithUsers();
+        const job = await pool.query(
+            `INSERT INTO ingestion_jobs (owner_user_id, github_owner, github_repo, status, started_at, completed_at, repository_id, analysis_run_id)
+             VALUES ($1, 'legacy', 'repo', 'succeeded', now(), now(), $2, $3) RETURNING id`,
+            [ownerId, repositoryId, runId]
+        );
+
+        await pool.query('DELETE FROM analysis_runs WHERE id = $1', [runId]);
+        await pool.query('DELETE FROM repositories WHERE id = $1', [repositoryId]);
+
+        const detached = await pool.query('SELECT repository_id, analysis_run_id FROM ingestion_jobs WHERE id = $1', [
+            job.rows[0].id,
+        ]);
+        expect(detached.rows).toEqual([{ repository_id: null, analysis_run_id: null }]);
+
+        await pool.query('DELETE FROM users WHERE id = $1', [ownerId]);
+        expect((await pool.query('SELECT count(*)::int AS n FROM ingestion_jobs')).rows[0].n).toBe(0);
+    });
+
+    it('rolls back cleanly and can be re-applied', async () => {
+        const { pool, applyMigration, applySqlFile } = await schemaThrough003();
+        await seedLegacyData(pool);
+        const before = await snapshotLegacyTables(pool);
+
+        await applyMigration('004_ingestion_jobs.sql');
+        await applySqlFile('rollback/004_ingestion_jobs.down.sql');
+
+        expect(await tableExists(pool, 'ingestion_jobs')).toBe(false);
+        expect(await snapshotLegacyTables(pool)).toEqual(before);
+
+        await applyMigration('004_ingestion_jobs.sql');
+        expect(await tableExists(pool, 'ingestion_jobs')).toBe(true);
+    });
+});

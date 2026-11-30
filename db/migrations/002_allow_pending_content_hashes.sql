@@ -1,0 +1,6 @@
+BEGIN;
+
+ALTER TABLE repository_files
+ALTER COLUMN content_sha256 DROP NOT NULL;
+
+COMMIT;

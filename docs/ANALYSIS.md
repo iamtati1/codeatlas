@@ -7,7 +7,7 @@ It is pure:
 - It has no database, HTTP, or GitHub dependencies.
 - It never runs repository code.
 
-It is **not yet wired into repository ingestion**. Persistence, `ANALYZER_VERSION` tracking, and import resolution belong to Milestone 2.
+Repository ingestion runs it on every downloaded text file and persists the results. See [Code intelligence pipeline](CODE_INTELLIGENCE.md) for persistence, dependency resolution, and failure handling.
 
 ```ts
 import { createSourceAnalyzer } from './analysis/index.js';
@@ -187,7 +187,7 @@ These rules apply only to assignments at **program scope**. Assignments inside f
 
 ## Known limitations
 
-- **Analysis is syntactic.** A shadowed `require` is still reported. Specifiers are not resolved to files; that is Milestone 2.
+- **Analysis is syntactic.** A shadowed `require` is still reported. Specifiers are resolved to files after extraction, by the repository-level resolver described in [CODE_INTELLIGENCE.md](CODE_INTELLIGENCE.md).
 - **The pinned TypeScript grammar (0.23.2, Nov 2024) lacks some newer syntax.** `export type *` and `export default abstract class` produce syntax errors. The second yields an `export` reference named `<expression>` instead of a class symbol.
 - **CommonJS detection covers only the forms listed above.** It does not cover `Object.defineProperty(exports, …)`, `Object.assign(module.exports, …)`, or assignments inside conditionals or functions.
 - **The timeout bounds parsing, not extraction.**

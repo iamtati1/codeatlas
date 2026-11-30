@@ -1,0 +1,295 @@
+
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+    createTestSchema,
+    TEST_DATABASE_URL,
+    type TestSchema,
+} from '../test-support/database.js';
+
+const ROLLBACK_003 = 'rollback/003_persistent_code_intelligence.down.sql';
+
+/** Seeds one row in every table that existed before migration 003. */
+async function seedLegacyData(db: TestSchema['pool']) {
+    const user = await db.query(
+        "INSERT INTO users (email) VALUES ('legacy@example.test') RETURNING id"
+    );
+    const repository = await db.query(
+        `INSERT INTO repositories (owner_user_id, github_repository_id, full_name, default_branch, visibility, html_url)
+         VALUES ($1, 42, 'legacy/repo', 'main', 'public', 'https://github.com/legacy/repo') RETURNING id`,
+        [user.rows[0].id]
+    );
+    const repositoryId = repository.rows[0].id;
+    const files = await db.query(
+        `INSERT INTO repository_files (repository_id, path, content_sha256, blob_sha)
+         VALUES ($1, 'src/a.ts', 'hash-a', 'blob-a'), ($1, 'src/b.ts', NULL, 'blob-b')
+         RETURNING id, path`,
+        [repositoryId]
+    );
+    const [fileA, fileB] = files.rows;
+    const run = await db.query(
+        `INSERT INTO analysis_runs (repository_id, commit_sha, analyzer_version, status)
+         VALUES ($1, 'commit-1', 'codeatlas-v1', 'succeeded') RETURNING id`,
+        [repositoryId]
+    );
+    const runId = run.rows[0].id;
+
+    await db.query(
+        `INSERT INTO code_chunks (repository_file_id, analysis_run_id, chunk_index, start_line, end_line, content, content_sha256)
+         VALUES ($1, $2, 0, 1, 1, 'export {}', 'chunk-hash')`,
+        [fileA.id, runId]
+    );
+    await db.query(
+        `INSERT INTO symbols (repository_file_id, qualified_name, kind, start_line, end_line, signature, analysis_run_id)
+         VALUES ($1, 'legacyFn', 'function', 1, 3, 'function legacyFn()', $2)`,
+        [fileA.id, runId]
+    );
+    await db.query(
+        `INSERT INTO dependency_edges (analysis_run_id, source_file_id, target_file_id, kind)
+         VALUES ($1, $2, $3, 'imports')`,
+        [runId, fileA.id, fileB.id]
+    );
+
+    return { repositoryId, runId, fileA, fileB };
+}
+
+async function snapshotLegacyTables(db: TestSchema['pool']) {
+    const tables = [
+        'users',
+        'repositories',
+        'repository_files',
+        'analysis_runs',
+        'code_chunks',
+        'dependency_edges',
+    ];
+    const snapshot: Record<string, unknown[]> = {};
+
+    for (const table of tables) {
+        snapshot[table] = (await db.query(`SELECT * FROM ${table} ORDER BY id`)).rows;
+    }
+
+    snapshot.symbols = (
+        await db.query(
+            `SELECT id, repository_file_id, qualified_name, kind, start_line, end_line, signature, analysis_run_id, created_at
+             FROM symbols ORDER BY id`
+        )
+    ).rows;
+
+    return snapshot;
+}
+
+async function tableExists(db: TestSchema['pool'], table: string) {
+    const result = await db.query('SELECT to_regclass($1) AS oid', [table]);
+    return result.rows[0].oid !== null;
+}
+
+describe.skipIf(!TEST_DATABASE_URL)('migration 003 (PostgreSQL)', () => {
+    let schema: TestSchema | undefined;
+
+    afterEach(async () => {
+        await schema?.dispose();
+        schema = undefined;
+    });
+
+    async function preMigrationSchema() {
+        schema = await createTestSchema({
+            migrations: ['001_initial_schema.sql', '002_allow_pending_content_hashes.sql'],
+        });
+        return schema;
+    }
+
+    it('applies to an existing schema and preserves every existing row', async () => {
+        const { pool, applyMigration } = await preMigrationSchema();
+        await seedLegacyData(pool);
+        const before = await snapshotLegacyTables(pool);
+
+        await applyMigration('003_persistent_code_intelligence.sql');
+
+        expect(await snapshotLegacyTables(pool)).toEqual(before);
+
+        const symbol = await pool.query(
+            'SELECT name, start_column, end_column, export_type, modifiers FROM symbols'
+        );
+
+        expect(symbol.rows).toEqual([
+            { name: null, start_column: 0, end_column: 0, export_type: 'none', modifiers: [] },
+        ]);
+        expect(await tableExists(pool, 'module_references')).toBe(true);
+        expect(await tableExists(pool, 'file_analyses')).toBe(true);
+    });
+
+    it('aborts without changing anything when a symbol has no analysis run', async () => {
+        const { pool, applyMigration } = await preMigrationSchema();
+        const { fileA } = await seedLegacyData(pool);
+
+        await pool.query(
+            `INSERT INTO symbols (repository_file_id, qualified_name, kind, start_line, end_line)
+             VALUES ($1, 'orphan', 'function', 5, 5)`,
+            [fileA.id]
+        );
+        const before = await snapshotLegacyTables(pool);
+
+        await expect(applyMigration('003_persistent_code_intelligence.sql')).rejects.toThrow(
+            /symbols rows without analysis_run_id/
+        );
+
+        expect(await snapshotLegacyTables(pool)).toEqual(before);
+        expect(await tableExists(pool, 'module_references')).toBe(false);
+
+        const nullable = await pool.query(
+            `SELECT is_nullable FROM information_schema.columns
+             WHERE table_schema = current_schema() AND table_name = 'symbols' AND column_name = 'analysis_run_id'`
+        );
+        expect(nullable.rows[0].is_nullable).toBe('YES');
+    });
+
+    it('rolls back cleanly and can be re-applied', async () => {
+        const { pool, applyMigration, applySqlFile } = await preMigrationSchema();
+        await seedLegacyData(pool);
+        const before = await snapshotLegacyTables(pool);
+
+        await applyMigration('003_persistent_code_intelligence.sql');
+        await applySqlFile(ROLLBACK_003);
+
+        expect(await snapshotLegacyTables(pool)).toEqual(before);
+        expect(await tableExists(pool, 'module_references')).toBe(false);
+        expect(await tableExists(pool, 'file_analyses')).toBe(false);
+
+        const constraints = await pool.query(
+            `SELECT conname FROM pg_constraint
+             WHERE conrelid = 'symbols'::regclass AND contype = 'u'`
+        );
+        expect(constraints.rows.map((row) => row.conname)).toEqual([
+            'symbols_repository_file_id_qualified_name_start_line_analys_key',
+        ]);
+
+        await applyMigration('003_persistent_code_intelligence.sql');
+        expect(await tableExists(pool, 'module_references')).toBe(true);
+    });
+});
+
+describe.skipIf(!TEST_DATABASE_URL)('migration 003 constraints (PostgreSQL)', () => {
+    let schema: TestSchema | undefined;
+
+    afterEach(async () => {
+        await schema?.dispose();
+        schema = undefined;
+    });
+
+    async function migratedWithData() {
+        schema = await createTestSchema();
+        const seeded = await seedLegacyData(schema.pool);
+        return { pool: schema.pool, ...seeded };
+    }
+
+    it('requires an analysis run for every symbol', async () => {
+        const { pool, fileA } = await migratedWithData();
+
+        await expect(
+            pool.query(
+                `INSERT INTO symbols (repository_file_id, qualified_name, kind, start_line, end_line)
+                 VALUES ($1, 'noRun', 'function', 1, 1)`,
+                [fileA.id]
+            )
+        ).rejects.toThrow(/null value in column "analysis_run_id"/);
+    });
+
+    it('allows same-name symbols on one line only at different columns', async () => {
+        const { pool, fileA, runId } = await migratedWithData();
+        const insert = (column: number) =>
+            pool.query(
+                `INSERT INTO symbols (repository_file_id, analysis_run_id, qualified_name, kind, start_line, end_line, start_column)
+                 VALUES ($1, $2, 'a', 'variable', 9, 9, $3)`,
+                [fileA.id, runId, column]
+            );
+
+        await insert(0);
+        await insert(15);
+        await expect(insert(15)).rejects.toThrow(/symbols_run_file_position_key/);
+    });
+
+    it('enforces module reference resolution invariants', async () => {
+        const { pool, fileA, fileB, runId } = await migratedWithData();
+        const insert = (ordinal: number, specifier: string | null, resolution: string | null, target: string | null) =>
+            pool.query(
+                `INSERT INTO module_references (analysis_run_id, repository_file_id, ordinal, kind, specifier,
+                     start_line, end_line, start_column, end_column, resolution, resolved_file_id)
+                 VALUES ($1, $2, $3, 'import', $4, 1, 1, 0, 10, $5, $6)`,
+                [runId, fileA.id, ordinal, specifier, resolution, target]
+            );
+
+        await insert(0, './b', 'resolved', fileB.id);
+        await insert(1, 'react', 'external', null);
+        await insert(2, null, null, null);
+        await expect(insert(0, './c', 'unresolved', null)).rejects.toThrow(/duplicate key/);
+        await expect(insert(3, null, 'unresolved', null)).rejects.toThrow(/check constraint/);
+        await expect(insert(4, 'react', 'external', fileB.id)).rejects.toThrow(/check constraint/);
+    });
+
+    it('keeps references but clears their target when the target file is deleted', async () => {
+        const { pool, fileA, fileB, runId } = await migratedWithData();
+
+        await pool.query(
+            `INSERT INTO module_references (analysis_run_id, repository_file_id, ordinal, kind, specifier,
+                 start_line, end_line, start_column, end_column, resolution, resolved_file_id)
+             VALUES ($1, $2, 0, 'import', './b', 1, 1, 0, 10, 'resolved', $3)`,
+            [runId, fileA.id, fileB.id]
+        );
+        await pool.query('DELETE FROM repository_files WHERE id = $1', [fileB.id]);
+
+        const reference = await pool.query('SELECT resolution, resolved_file_id FROM module_references');
+        expect(reference.rows).toEqual([{ resolution: 'resolved', resolved_file_id: null }]);
+        expect((await pool.query('SELECT count(*)::int AS n FROM dependency_edges')).rows[0].n).toBe(0);
+    });
+
+    it('cascades analysis rows when the source file is deleted', async () => {
+        const { pool, fileA, runId } = await migratedWithData();
+
+        await pool.query(
+            `INSERT INTO file_analyses (analysis_run_id, repository_file_id, status, language)
+             VALUES ($1, $2, 'analyzed', 'typescript')`,
+            [runId, fileA.id]
+        );
+        await pool.query('DELETE FROM repository_files WHERE id = $1', [fileA.id]);
+
+        for (const table of ['file_analyses', 'symbols', 'module_references', 'dependency_edges']) {
+            const count = await pool.query(`SELECT count(*)::int AS n FROM ${table}`);
+            expect(count.rows[0].n, table).toBe(0);
+        }
+    });
+
+    it('enforces file analysis status invariants', async () => {
+        const { pool, fileA, runId } = await migratedWithData();
+        const insert = (status: string, skipReason: string | null, error: string | null) =>
+            pool.query(
+                `INSERT INTO file_analyses (analysis_run_id, repository_file_id, status, skip_reason, error_message)
+                 VALUES ($1, $2, $3, $4, $5)`,
+                [runId, fileA.id, status, skipReason, error]
+            );
+
+        await expect(insert('skipped', null, null)).rejects.toThrow(/check constraint/);
+        await expect(insert('failed', null, null)).rejects.toThrow(/check constraint/);
+        await expect(insert('analyzed', 'minified', null)).rejects.toThrow(/check constraint/);
+        await insert('failed', null, 'boom');
+        await expect(insert('analyzed', null, null)).rejects.toThrow(/duplicate key/);
+    });
+
+    it('rejects a duplicate file-level dependency edge in one run', async () => {
+        const { pool, fileA, fileB, runId } = await migratedWithData();
+
+        // seedLegacyData already inserted fileA → fileB for this run.
+        await expect(
+            pool.query(
+                `INSERT INTO dependency_edges (analysis_run_id, source_file_id, target_file_id, kind)
+                 VALUES ($1, $2, $3, 'imports')`,
+                [runId, fileA.id, fileB.id]
+            )
+        ).rejects.toThrow(/dependency_edges_run_file_pair_key/);
+
+        // Other kinds and the reverse direction are distinct edges.
+        await pool.query(
+            `INSERT INTO dependency_edges (analysis_run_id, source_file_id, target_file_id, kind)
+             VALUES ($1, $2, $3, 'references'), ($1, $3, $2, 'imports')`,
+            [runId, fileA.id, fileB.id]
+        );
+    });
+});

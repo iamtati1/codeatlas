@@ -10,11 +10,48 @@ import {
     MAX_FILE_SIZE_BYTES,
 } from './content-processor.js';
 import { createCodeChunks } from './chunker.js';
+import {
+    ANALYZER_VERSION,
+    createSourceAnalyzer,
+    type AnalysisResult,
+    type LanguageId,
+    type SourceAnalyzer,
+} from '../analysis/index.js';
+import {
+    copyFileAnalysesForward,
+    persistFileAnalysis,
+} from './analysis-persistence.js';
+import {
+    resolveRunDependencies,
+    type DependencyResolutionStats,
+} from './dependency-persistence.js';
 
 interface IngestRepositoryInput {
     ownerUserId: string;
     owner: string;
     repo: string;
+}
+
+export interface IngestRepositoryOptions {
+    /**
+     * Analyzer to use. When omitted, one is created for this ingestion and
+     * disposed afterwards.
+     */
+    analyzer?: SourceAnalyzer;
+}
+
+export interface IngestionAnalysisSummary {
+    analyzerVersion: string;
+    /** False when the previous successful run used another analyzer version, forcing re-analysis. */
+    reusedPreviousAnalysis: boolean;
+    filesAnalyzed: number;
+    filesSkippedByAnalyzer: number;
+    filesTimedOut: number;
+    filesFailed: number;
+    symbolsPersisted: number;
+    moduleReferencesPersisted: number;
+    duplicateSymbolsDropped: number;
+    dependencies: DependencyResolutionStats;
 }
 
 interface IngestRepositoryResult {
@@ -28,6 +65,7 @@ interface IngestRepositoryResult {
     binaryFiles: number;
     chunksCreated: number;
     treeTruncated: boolean;
+    analysis: IngestionAnalysisSummary;
 }
 
 type RepositoryVisibility = 'public' | 'private' | 'internal';
@@ -46,6 +84,9 @@ interface PreparedFile {
     isBinary: boolean;
     indexed: boolean;
     chunks: ReturnType<typeof createCodeChunks>;
+    language: LanguageId | null;
+    /** Null for files that were not analyzed (oversized, binary, or empty). */
+    analysis: AnalysisResult | null;
 }
 
 function getVisibility(value: string | undefined): RepositoryVisibility {
@@ -62,7 +103,24 @@ function getVisibility(value: string | undefined): RepositoryVisibility {
 
 export async function ingestRepository(
     pool: Pool,
-    input: IngestRepositoryInput
+    input: IngestRepositoryInput,
+    options: IngestRepositoryOptions = {}
+): Promise<IngestRepositoryResult> {
+    const analyzer = options.analyzer ?? createSourceAnalyzer();
+
+    try {
+        return await runIngestion(pool, input, analyzer);
+    } finally {
+        if (!options.analyzer) {
+            analyzer.dispose();
+        }
+    }
+}
+
+async function runIngestion(
+    pool: Pool,
+    input: IngestRepositoryInput,
+    analyzer: SourceAnalyzer
 ): Promise<IngestRepositoryResult> {
     // Retrieve GitHub metadata and the repository tree.
     const [metadata, tree] = await Promise.all([
@@ -74,6 +132,7 @@ export async function ingestRepository(
 
     let repositoryId: string;
     let analysisRunId: string;
+    let previousRun: { id: string; analyzer_version: string } | null = null;
 
     const existingFiles = new Map<string, ExistingFile>();
 
@@ -147,6 +206,22 @@ export async function ingestRepository(
             });
         }
 
+        // The latest successful run is the source for unchanged files' chunks
+        // and analysis. Its analysis is reusable only if the analyzer is the same.
+        const previousRunResult = await setupClient.query(
+            `
+            SELECT id, analyzer_version
+            FROM analysis_runs
+            WHERE repository_id = $1
+              AND status = 'succeeded'
+            ORDER BY completed_at DESC NULLS LAST, created_at DESC
+            LIMIT 1
+            `,
+            [repositoryId]
+        );
+
+        previousRun = previousRunResult.rows[0] ?? null;
+
         const analysisRunResult = await setupClient.query(
             `
             INSERT INTO analysis_runs (
@@ -159,7 +234,7 @@ export async function ingestRepository(
             VALUES ($1, $2, $3, 'running', now())
             RETURNING id
             `,
-            [repositoryId, tree.commitSha, 'codeatlas-v1']
+            [repositoryId, tree.commitSha, ANALYZER_VERSION]
         );
 
         analysisRunId = analysisRunResult.rows[0].id;
@@ -177,8 +252,37 @@ export async function ingestRepository(
         setupClient.release();
     }
 
+    // Files analyzed by an older analyzer version must be re-downloaded and
+    // re-analyzed rather than having stale analysis copied forward.
+    const reusePreviousAnalysis =
+        previousRun === null || previousRun.analyzer_version === ANALYZER_VERSION;
+
+    const isUnchanged = (existingFile: ExistingFile | undefined, blobSha: string) =>
+        reusePreviousAnalysis &&
+        existingFile?.blob_sha === blobSha &&
+        existingFile.content_sha256 !== null;
+
     try {
         const preparedFiles: PreparedFile[] = [];
+        const analysisSummary: IngestionAnalysisSummary = {
+            analyzerVersion: ANALYZER_VERSION,
+            reusedPreviousAnalysis: reusePreviousAnalysis,
+            filesAnalyzed: 0,
+            filesSkippedByAnalyzer: 0,
+            filesTimedOut: 0,
+            filesFailed: 0,
+            symbolsPersisted: 0,
+            moduleReferencesPersisted: 0,
+            duplicateSymbolsDropped: 0,
+            dependencies: {
+                referencesConsidered: 0,
+                resolved: 0,
+                unresolved: 0,
+                external: 0,
+                selfReferences: 0,
+                edgesCreated: 0,
+            },
+        };
 
         let filesProcessed = 0;
         let filesSkipped = 0;
@@ -189,12 +293,9 @@ export async function ingestRepository(
         // Download and process only files that have changed.
         for (const file of tree.files) {
             const existingFile = existingFiles.get(file.path);
+            const language = analyzer.detectLanguage(file.path);
 
-            const unchanged =
-                existingFile?.blob_sha === file.sha &&
-                existingFile.content_sha256 !== null;
-
-            if (unchanged) {
+            if (isUnchanged(existingFile, file.sha)) {
                 filesSkipped++;
                 continue;
             }
@@ -212,6 +313,8 @@ export async function ingestRepository(
                     isBinary: false,
                     indexed: false,
                     chunks: [],
+                    language,
+                    analysis: null,
                 });
 
                 oversizedFiles++;
@@ -234,6 +337,8 @@ export async function ingestRepository(
                     isBinary: false,
                     indexed: false,
                     chunks: [],
+                    language,
+                    analysis: null,
                 });
 
                 oversizedFiles++;
@@ -250,6 +355,12 @@ export async function ingestRepository(
                 binaryFiles++;
             }
 
+            // Analysis never throws: per-file failures come back as results
+            // and are recorded, so one bad file cannot fail the run.
+            const analysis = processed.content !== null
+                ? await analyzeFile(analyzer, file.path, processed.content, language)
+                : null;
+
             chunksCreated += chunks.length;
             filesProcessed++;
 
@@ -261,6 +372,8 @@ export async function ingestRepository(
                 isBinary: processed.isBinary,
                 indexed: true,
                 chunks,
+                language,
+                analysis,
             });
         }
 
@@ -276,6 +389,7 @@ export async function ingestRepository(
                     INSERT INTO repository_files (
                         repository_id,
                         path,
+                        language,
                         size_bytes,
                         content_sha256,
                         blob_sha,
@@ -284,11 +398,12 @@ export async function ingestRepository(
                         indexed_at
                     )
                     VALUES (
-                        $1, $2, $3, $4, $5, $6, false,
+                        $1, $2, $8, $3, $4, $5, $6, false,
                         CASE WHEN $7 THEN now() ELSE NULL END
                     )
                     ON CONFLICT (repository_id, path)
                     DO UPDATE SET
+                        language = EXCLUDED.language,
                         size_bytes = EXCLUDED.size_bytes,
                         content_sha256 = EXCLUDED.content_sha256,
                         blob_sha = EXCLUDED.blob_sha,
@@ -304,6 +419,7 @@ export async function ingestRepository(
                         file.blobSha,
                         file.isBinary,
                         file.indexed,
+                        file.language,
                     ]
                 );
 
@@ -334,6 +450,20 @@ export async function ingestRepository(
                         ]
                     );
                 }
+
+                if (file.analysis) {
+                    const written = await persistFileAnalysis(
+                        client,
+                        analysisRunId,
+                        repositoryFileId,
+                        file.analysis
+                    );
+
+                    recordAnalysisOutcome(analysisSummary, file.analysis.status);
+                    analysisSummary.symbolsPersisted += written.symbolsInserted;
+                    analysisSummary.moduleReferencesPersisted += written.moduleReferencesInserted;
+                    analysisSummary.duplicateSymbolsDropped += written.duplicateSymbolsDropped;
+                }
             }
 
             // Copy chunks for unchanged files into this analysis run.
@@ -346,11 +476,9 @@ export async function ingestRepository(
 
                 const existingFile = existingFiles.get(file.path)!;
 
-                const unchanged =
-                    existingFile.blob_sha === file.sha &&
-                    existingFile.content_sha256 !== null;
-
-                if (!unchanged) {
+                // Same predicate as the download loop: a file re-processed
+                // there already has fresh chunks in this run.
+                if (!isUnchanged(existingFile, file.sha)) {
                     continue;
                 }
 
@@ -398,6 +526,21 @@ WHERE c.repository_file_id = $1
                 );
             }
 
+            // Carry the analysis of unchanged files forward from the same run
+            // their chunks come from.
+            if (previousRun && reusePreviousAnalysis) {
+                const unchangedFileIds = tree.files
+                    .filter((file) => isUnchanged(existingFiles.get(file.path), file.sha))
+                    .map((file) => existingFiles.get(file.path)!.id);
+
+                await copyFileAnalysesForward(
+                    client,
+                    previousRun.id,
+                    analysisRunId,
+                    unchangedFileIds
+                );
+            }
+
             // Only remove missing files when GitHub returned a complete tree.
             if (!tree.truncated) {
                 const currentPaths = tree.files.map((file) => file.path);
@@ -412,6 +555,13 @@ WHERE c.repository_file_id = $1
                 );
             }
 
+            // Resolve after removals so no edge can target a deleted file.
+            analysisSummary.dependencies = await resolveRunDependencies(
+                client,
+                repositoryId,
+                analysisRunId
+            );
+
             const stats = {
                 totalFiles: tree.files.length,
                 filesProcessed,
@@ -420,6 +570,7 @@ WHERE c.repository_file_id = $1
                 binaryFiles,
                 chunksCreated,
                 treeTruncated: tree.truncated,
+                analysis: analysisSummary,
             };
 
             await client.query(
@@ -470,6 +621,7 @@ WHERE c.repository_file_id = $1
             binaryFiles,
             chunksCreated,
             treeTruncated: tree.truncated,
+            analysis: analysisSummary,
         };
     } catch (error) {
         // Preserve the failed run so indexing errors remain observable.
@@ -506,5 +658,42 @@ WHERE c.repository_file_id = $1
         }
 
         throw error;
+    }
+}
+
+/**
+ * Analyzers report per-file problems as results; this also contains an
+ * analyzer that throws, so it is recorded as that file's failure instead of
+ * failing every other file in the run.
+ */
+async function analyzeFile(
+    analyzer: SourceAnalyzer,
+    path: string,
+    content: string,
+    language: LanguageId | null
+): Promise<AnalysisResult> {
+    try {
+        return await analyzer.analyze({ path, content });
+    } catch (error) {
+        return {
+            status: 'failed',
+            language,
+            error: error instanceof Error ? error.message : String(error),
+        };
+    }
+}
+
+function recordAnalysisOutcome(
+    summary: IngestionAnalysisSummary,
+    status: AnalysisResult['status']
+): void {
+    if (status === 'analyzed') {
+        summary.filesAnalyzed++;
+    } else if (status === 'skipped') {
+        summary.filesSkippedByAnalyzer++;
+    } else if (status === 'timed_out') {
+        summary.filesTimedOut++;
+    } else {
+        summary.filesFailed++;
     }
 }

@@ -10,6 +10,7 @@ const githubMocks = vi.hoisted(() => ({
 
 vi.mock('./github.js', () => githubMocks);
 
+import { ANALYZER_VERSION } from '../analysis/index.js';
 import { ingestRepository } from './repository-ingestion.js';
 
 const repositoryMetadata = {
@@ -297,5 +298,126 @@ describe('ingestRepository', () => {
 
         expect(githubMocks.getGitHubBlobContent).not.toHaveBeenCalled();
     });
-});
 
+    it('analyzes downloaded source files and persists the results in the same transaction', async () => {
+        githubMocks.getGitHubBlobContent.mockResolvedValue(
+            Buffer.from("import { a } from './a';\nexport function main() {}\n")
+        );
+
+        const result = await ingestRepository(pool, {
+            ownerUserId: 'user-id-1',
+            owner: 'octocat',
+            repo: 'hello-world',
+        });
+
+        expect(result.analysis).toMatchObject({
+            analyzerVersion: ANALYZER_VERSION,
+            filesAnalyzed: 1,
+            symbolsPersisted: 1,
+            moduleReferencesPersisted: 1,
+        });
+
+        expect(queryMock).toHaveBeenCalledWith(
+            expect.stringContaining('INSERT INTO analysis_runs'),
+            ['repository-id-1', 'commit-sha-1', ANALYZER_VERSION]
+        );
+
+        const sql = queryMock.mock.calls.map(([statement]) => String(statement));
+        const indexOf = (fragment: string) => sql.findIndex((statement) => statement.includes(fragment));
+
+        expect(indexOf('INSERT INTO file_analyses')).toBeGreaterThan(indexOf('INSERT INTO repository_files'));
+        expect(indexOf('INSERT INTO symbols')).toBeGreaterThan(-1);
+        expect(indexOf('INSERT INTO module_references')).toBeGreaterThan(-1);
+        expect(indexOf('UPDATE analysis_runs')).toBeGreaterThan(indexOf('FROM module_references mr'));
+        const lastCommit = sql.lastIndexOf('COMMIT');
+
+        expect(lastCommit).toBeGreaterThan(indexOf('UPDATE analysis_runs'));
+    });
+
+    it('re-downloads unchanged files when the previous run used another analyzer version', async () => {
+        queryMock.mockImplementation(async (sql: string) => {
+            if (sql.includes('INSERT INTO repositories')) {
+                return { rowCount: 1, rows: [{ id: 'repository-id-1' }] };
+            }
+
+            if (sql.includes('SELECT id, path, blob_sha')) {
+                return {
+                    rowCount: 1,
+                    rows: [
+                        {
+                            id: 'repository-file-id-1',
+                            path: 'src/index.ts',
+                            blob_sha: 'blob-sha-1',
+                            content_sha256: 'existing-content-hash',
+                        },
+                    ],
+                };
+            }
+
+            if (sql.includes('SELECT id, analyzer_version')) {
+                return { rowCount: 1, rows: [{ id: 'previous-run-id', analyzer_version: 'codeatlas-v1' }] };
+            }
+
+            if (sql.includes('INSERT INTO analysis_runs')) {
+                return { rowCount: 1, rows: [{ id: 'analysis-run-id-4' }] };
+            }
+
+            if (sql.includes('INSERT INTO repository_files')) {
+                return { rowCount: 1, rows: [{ id: 'repository-file-id-1' }] };
+            }
+
+            return { rowCount: 0, rows: [] };
+        });
+
+        const result = await ingestRepository(pool, {
+            ownerUserId: 'user-id-1',
+            owner: 'octocat',
+            repo: 'hello-world',
+        });
+
+        expect(result.analysis.reusedPreviousAnalysis).toBe(false);
+        expect(result.filesSkipped).toBe(0);
+        expect(result.filesProcessed).toBe(1);
+        expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith('octocat', 'hello-world', 'blob-sha-1');
+
+        // Neither chunks nor analysis are copied from the outdated run.
+        expect(queryMock).not.toHaveBeenCalledWith(
+            expect.stringContaining('FROM code_chunks c'),
+            expect.anything()
+        );
+        expect(queryMock).not.toHaveBeenCalledWith(
+            expect.stringContaining('FROM symbols'),
+            expect.anything()
+        );
+    });
+
+    it('uses and does not dispose an injected analyzer', async () => {
+        const analyzer = {
+            version: 'test-analyzer',
+            detectLanguage: vi.fn(() => 'typescript' as const),
+            analyze: vi.fn(async () => ({
+                status: 'skipped' as const,
+                reason: 'minified' as const,
+                language: 'typescript' as const,
+            })),
+            dispose: vi.fn(),
+        };
+
+        const result = await ingestRepository(
+            pool,
+            { ownerUserId: 'user-id-1', owner: 'octocat', repo: 'hello-world' },
+            { analyzer }
+        );
+
+        expect(analyzer.analyze).toHaveBeenCalledWith({
+            path: 'src/index.ts',
+            content: 'console.log("Hello");\n',
+        });
+        expect(analyzer.dispose).not.toHaveBeenCalled();
+        expect(result.analysis.filesSkippedByAnalyzer).toBe(1);
+        expect(queryMock).toHaveBeenCalledWith(
+            expect.stringContaining('INSERT INTO file_analyses'),
+            expect.arrayContaining(['analysis-run-id-1', 'repository-file-id-1', 'skipped', 'minified'])
+        );
+    });
+});

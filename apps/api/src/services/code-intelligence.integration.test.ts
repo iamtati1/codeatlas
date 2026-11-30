@@ -1,0 +1,556 @@
+
+import { createHash } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createSourceAnalyzer, type SourceAnalyzer } from '../analysis/index.js';
+import {
+    createTestSchema,
+    TEST_DATABASE_URL,
+    type TestSchema,
+} from '../test-support/database.js';
+import {
+    getLatestSucceededRun,
+    listDependencyEdges,
+    listFileAnalyses,
+    listModuleReferences,
+    listSymbols,
+} from './code-intelligence-queries.js';
+
+/**
+ * In-memory GitHub: each test owns a fixture repository whose files can be
+ * edited between ingestions. Blob SHAs are content hashes, like git's.
+ */
+const github = vi.hoisted(() => ({
+    repositories: new Map<string, Map<string, string | { size: number }>>(),
+    downloads: [] as string[],
+    commit: 0,
+}));
+
+vi.mock('./github.js', () => {
+    const blobSha = (content: string) => createHash('sha1').update(content).digest('hex');
+    const files = (repo: string) => {
+        const repository = github.repositories.get(repo);
+        if (!repository) {
+            throw new Error(`Unknown fixture repository ${repo}`);
+        }
+        return repository;
+    };
+
+    return {
+        getPublicRepository: async (owner: string, repo: string) => ({
+            githubRepositoryId: [...github.repositories.keys()].indexOf(repo) + 1_000,
+            owner,
+            name: repo,
+            fullName: `${owner}/${repo}`,
+            description: 'fixture',
+            defaultBranch: 'main',
+            visibility: 'public',
+            htmlUrl: `https://github.com/${owner}/${repo}`,
+        }),
+        getRepositoryFileTree: async (_owner: string, repo: string) => ({
+            files: [...files(repo)].map(([path, content]) =>
+                typeof content === 'string'
+                    ? { path, sha: blobSha(content), size: Buffer.byteLength(content) }
+                    : { path, sha: blobSha(`oversized:${path}`), size: content.size }
+            ),
+            truncated: false,
+            commitSha: `commit-${++github.commit}`,
+        }),
+        getGitHubBlobContent: async (_owner: string, repo: string, sha: string) => {
+            for (const [path, content] of files(repo)) {
+                if (typeof content === 'string' && blobSha(content) === sha) {
+                    github.downloads.push(path);
+                    return Buffer.from(content, 'utf8');
+                }
+            }
+            throw new Error(`Unknown blob ${sha}`);
+        },
+    };
+});
+
+const { ingestRepository } = await import('./repository-ingestion.js');
+
+const FIXTURE: Record<string, string> = {
+    'src/index.ts': [
+        "import { greet } from './greeter';",
+        "import { helper } from './lib';",
+        "import type { Config } from './types.js';",
+        "import React from 'react';",
+        "import missing from './missing';",
+        '',
+        'export { greet };',
+        '',
+        'export function main(config: Config): string {',
+        '    return greet(helper(config.name));',
+        '}',
+        '',
+    ].join('\n'),
+    'src/greeter.ts': [
+        "import { helper } from './lib/index';",
+        '',
+        'export function greet(name: string): string {',
+        '    return `Hello ${helper(name)}`;',
+        '}',
+        '',
+        'export class Greeter {',
+        '    greet(): string {',
+        "        return 'hi';",
+        '    }',
+        '}',
+        '',
+    ].join('\n'),
+    'src/lib/index.ts': [
+        "export * from './a';",
+        '',
+        'export function helper(value: string): string {',
+        '    return value.trim();',
+        '}',
+        '',
+    ].join('\n'),
+    'src/lib/a.ts': "import { b } from './b';\n\nexport const a = (): string => b();\n",
+    'src/lib/b.ts': "import { a } from './a';\n\nexport function b(): string {\n    return String(a);\n}\n",
+    'src/types.ts': 'export interface Config {\n    name: string;\n}\n',
+    'src/legacy.js': [
+        "const path = require('path');",
+        "const greeter = require('./greeter');",
+        '',
+        'module.exports = {',
+        '    run() {',
+        '        return path.join(greeter.name);',
+        '    },',
+        '};',
+        '',
+    ].join('\n'),
+    'src/self.ts': "import './self';\nexport const value = 1;\n",
+    'src/broken.ts': 'export function ok(): void {}\n\nexport class {{{\n',
+    'README.md': '# Fixture repository\n',
+};
+
+const EXPECTED_EDGES = [
+    ['src/greeter.ts', 'src/lib/index.ts'],
+    ['src/index.ts', 'src/greeter.ts'],
+    ['src/index.ts', 'src/lib/index.ts'],
+    ['src/index.ts', 'src/types.ts'],
+    ['src/legacy.js', 'src/greeter.ts'],
+    ['src/lib/a.ts', 'src/lib/b.ts'],
+    ['src/lib/b.ts', 'src/lib/a.ts'],
+    ['src/lib/index.ts', 'src/lib/a.ts'],
+];
+
+let schema: TestSchema;
+let ownerUserId: string;
+let repositoryCounter = 0;
+
+function createFixtureRepository(files: Record<string, string | { size: number }> = FIXTURE) {
+    const repo = `fixture-${++repositoryCounter}`;
+    github.repositories.set(repo, new Map(Object.entries(files)));
+    return {
+        repo,
+        files: github.repositories.get(repo)!,
+        ingest: (options: { analyzer?: SourceAnalyzer } = {}) =>
+            ingestRepository(schema.pool, { ownerUserId, owner: 'codeatlas', repo }, options),
+    };
+}
+
+async function count(sql: string, parameters: unknown[] = []) {
+    const result = await schema.pool.query(sql, parameters);
+    return Number(result.rows[0].n);
+}
+
+describe.skipIf(!TEST_DATABASE_URL)('code intelligence pipeline (PostgreSQL)', () => {
+    beforeAll(async () => {
+        schema = await createTestSchema();
+        const user = await schema.pool.query(
+            "INSERT INTO users (email) VALUES ('pipeline@example.test') RETURNING id"
+        );
+        ownerUserId = user.rows[0].id;
+    });
+
+    afterAll(async () => {
+        await schema?.dispose();
+    });
+
+    beforeEach(() => {
+        github.downloads.length = 0;
+    });
+
+    it('persists symbols, module references, file outcomes, and resolved dependency edges', async () => {
+        const fixture = createFixtureRepository();
+        const result = await fixture.ingest();
+
+        const run = await getLatestSucceededRun(schema.pool, result.repositoryId);
+        expect(run?.id).toBe(result.analysisRunId);
+        expect(run?.analyzerVersion).toBe(result.analysis.analyzerVersion);
+
+        expect(result.analysis).toMatchObject({
+            reusedPreviousAnalysis: true,
+            filesAnalyzed: 9,
+            filesSkippedByAnalyzer: 1,
+            filesTimedOut: 0,
+            filesFailed: 0,
+            duplicateSymbolsDropped: 0,
+            dependencies: {
+                referencesConsidered: 12,
+                resolved: 9,
+                unresolved: 1,
+                external: 2,
+                selfReferences: 1,
+                edgesCreated: 8,
+            },
+        });
+
+        const symbols = await listSymbols(schema.pool, result.analysisRunId);
+
+        expect(symbols.filter((symbol) => symbol.path === 'src/greeter.ts')).toEqual([
+            {
+                path: 'src/greeter.ts',
+                name: 'greet',
+                qualifiedName: 'greet',
+                kind: 'function',
+                startLine: 3,
+                endLine: 5,
+                startColumn: 7,
+                endColumn: 1,
+                signature: 'function greet(name: string): string',
+                exportType: 'named',
+                modifiers: [],
+            },
+            expect.objectContaining({ qualifiedName: 'Greeter', kind: 'class', startLine: 7, endLine: 11 }),
+            expect.objectContaining({
+                qualifiedName: 'Greeter.greet',
+                name: 'greet',
+                kind: 'method',
+                startLine: 8,
+                endLine: 10,
+                exportType: 'none',
+            }),
+        ]);
+        expect(symbols).toContainEqual(
+            expect.objectContaining({
+                path: 'src/lib/a.ts',
+                qualifiedName: 'a',
+                kind: 'function',
+                modifiers: ['const'],
+                signature: 'const a = (): string =>',
+            })
+        );
+        expect(symbols).toContainEqual(
+            expect.objectContaining({
+                path: 'src/legacy.js',
+                qualifiedName: 'run',
+                kind: 'function',
+                exportType: 'named',
+                modifiers: ['commonjs'],
+            })
+        );
+
+        const references = await listModuleReferences(schema.pool, result.analysisRunId);
+        const indexReferences = references.filter((reference) => reference.path === 'src/index.ts');
+
+        expect(
+            indexReferences.map((reference) => [
+                reference.kind,
+                reference.specifier,
+                reference.isTypeOnly,
+                reference.resolution,
+                reference.resolvedPath,
+                reference.startLine,
+            ])
+        ).toEqual([
+            ['import', './greeter', false, 'resolved', 'src/greeter.ts', 1],
+            ['import', './lib', false, 'resolved', 'src/lib/index.ts', 2],
+            ['import', './types.js', true, 'resolved', 'src/types.ts', 3],
+            ['import', 'react', false, 'external', null, 4],
+            ['import', './missing', false, 'unresolved', null, 5],
+            ['export', null, false, null, null, 7],
+        ]);
+        expect(references).toContainEqual(
+            expect.objectContaining({ path: 'src/legacy.js', kind: 'require', specifier: 'path', resolution: 'external' })
+        );
+        expect(references).toContainEqual(
+            expect.objectContaining({ path: 'src/self.ts', resolution: 'resolved', resolvedPath: 'src/self.ts' })
+        );
+
+        const edges = await listDependencyEdges(schema.pool, result.analysisRunId);
+
+        expect(edges.map((edge) => [edge.sourcePath, edge.targetPath])).toEqual(EXPECTED_EDGES);
+        expect(edges.every((edge) => edge.kind === 'imports')).toBe(true);
+        expect(edges.find((edge) => edge.targetPath === 'src/types.ts')?.metadata).toEqual({
+            referenceKinds: ['import'],
+            specifiers: ['./types.js'],
+            lines: [3],
+            referenceCount: 1,
+            typeOnly: true,
+        });
+        expect(
+            edges.find((edge) => edge.sourcePath === 'src/lib/index.ts' && edge.targetPath === 'src/lib/a.ts')
+                ?.metadata
+        ).toMatchObject({
+            referenceKinds: ['export_all'],
+            typeOnly: false,
+        });
+
+        const outcomes = await listFileAnalyses(schema.pool, result.analysisRunId);
+
+        expect(outcomes.find((outcome) => outcome.path === 'README.md')).toMatchObject({
+            status: 'skipped',
+            skipReason: 'unsupported_language',
+            language: null,
+        });
+        expect(outcomes.find((outcome) => outcome.path === 'src/broken.ts')).toMatchObject({
+            status: 'analyzed',
+            language: 'typescript',
+            diagnostics: expect.objectContaining({ hasSyntaxErrors: true }),
+        });
+        expect(outcomes.find((outcome) => outcome.path === 'src/greeter.ts')).toMatchObject({
+            symbolCount: 3,
+            moduleReferenceCount: 1,
+        });
+
+        const languages = await schema.pool.query(
+            'SELECT path, language FROM repository_files WHERE repository_id = $1 ORDER BY path',
+            [result.repositoryId]
+        );
+        expect(languages.rows).toContainEqual({ path: 'src/legacy.js', language: 'javascript' });
+        expect(languages.rows).toContainEqual({ path: 'README.md', language: null });
+    });
+
+    it('re-ingesting an unchanged repository copies the analysis without duplicates or downloads', async () => {
+        const fixture = createFixtureRepository();
+        const first = await fixture.ingest();
+        github.downloads.length = 0;
+
+        const second = await fixture.ingest();
+
+        expect(second.analysisRunId).not.toBe(first.analysisRunId);
+        expect(github.downloads).toEqual([]);
+        expect(second.analysis.filesAnalyzed).toBe(0);
+
+        const firstSymbols = await listSymbols(schema.pool, first.analysisRunId);
+        const secondSymbols = await listSymbols(schema.pool, second.analysisRunId);
+        expect(secondSymbols).toEqual(firstSymbols);
+
+        const firstReferences = await listModuleReferences(schema.pool, first.analysisRunId);
+        expect(await listModuleReferences(schema.pool, second.analysisRunId)).toEqual(firstReferences);
+        expect(await listFileAnalyses(schema.pool, second.analysisRunId)).toEqual(
+            await listFileAnalyses(schema.pool, first.analysisRunId)
+        );
+
+        const edges = await listDependencyEdges(schema.pool, second.analysisRunId);
+        expect(edges.map((edge) => [edge.sourcePath, edge.targetPath])).toEqual(EXPECTED_EDGES);
+
+        // The earlier run is an untouched snapshot.
+        expect(await listSymbols(schema.pool, first.analysisRunId)).toEqual(firstSymbols);
+    });
+
+    it('replaces the symbols of a changed file and keeps the previous run intact', async () => {
+        const fixture = createFixtureRepository();
+        const first = await fixture.ingest();
+        github.downloads.length = 0;
+
+        fixture.files.set(
+            'src/greeter.ts',
+            'export function salute(name: string): string {\n    return name;\n}\n'
+        );
+        const second = await fixture.ingest();
+
+        expect(github.downloads).toEqual(['src/greeter.ts']);
+
+        const greeterSymbols = (await listSymbols(schema.pool, second.analysisRunId))
+            .filter((symbol) => symbol.path === 'src/greeter.ts')
+            .map((symbol) => symbol.qualifiedName);
+        expect(greeterSymbols).toEqual(['salute']);
+
+        const previousGreeterSymbols = (await listSymbols(schema.pool, first.analysisRunId))
+            .filter((symbol) => symbol.path === 'src/greeter.ts')
+            .map((symbol) => symbol.qualifiedName);
+        expect(previousGreeterSymbols).toEqual(['greet', 'Greeter', 'Greeter.greet']);
+
+        // greeter.ts no longer imports ./lib/index.
+        const edges = await listDependencyEdges(schema.pool, second.analysisRunId);
+        expect(edges.map((edge) => [edge.sourcePath, edge.targetPath])).not.toContainEqual([
+            'src/greeter.ts',
+            'src/lib/index.ts',
+        ]);
+    });
+
+    it('removes a deleted file and every dependency record that targeted it', async () => {
+        const fixture = createFixtureRepository();
+        const first = await fixture.ingest();
+        const deletedFileId = (
+            await schema.pool.query(
+                "SELECT id FROM repository_files WHERE repository_id = $1 AND path = 'src/lib/b.ts'",
+                [first.repositoryId]
+            )
+        ).rows[0].id;
+
+        fixture.files.delete('src/lib/b.ts');
+        const second = await fixture.ingest();
+
+        expect(await count('SELECT count(*) AS n FROM repository_files WHERE id = $1', [deletedFileId])).toBe(0);
+        expect(
+            await count(
+                'SELECT count(*) AS n FROM dependency_edges WHERE source_file_id = $1 OR target_file_id = $1',
+                [deletedFileId]
+            )
+        ).toBe(0);
+        expect(
+            await count('SELECT count(*) AS n FROM module_references WHERE resolved_file_id = $1', [deletedFileId])
+        ).toBe(0);
+
+        const aReference = (await listModuleReferences(schema.pool, second.analysisRunId)).find(
+            (reference) => reference.path === 'src/lib/a.ts'
+        );
+        expect(aReference).toMatchObject({ specifier: './b', resolution: 'unresolved', resolvedPath: null });
+
+        const edges = await listDependencyEdges(schema.pool, second.analysisRunId);
+        expect(edges.map((edge) => [edge.sourcePath, edge.targetPath])).toEqual(
+            EXPECTED_EDGES.filter(([source, target]) => source !== 'src/lib/b.ts' && target !== 'src/lib/b.ts')
+        );
+    });
+
+    it('records a single file failure without affecting the other files', async () => {
+        const fixture = createFixtureRepository();
+        const realAnalyzer = createSourceAnalyzer();
+        const analyzer: SourceAnalyzer = {
+            version: realAnalyzer.version,
+            detectLanguage: realAnalyzer.detectLanguage,
+            dispose: () => realAnalyzer.dispose(),
+            analyze: async (input) => {
+                if (input.path === 'src/greeter.ts') {
+                    throw new Error('simulated parser crash');
+                }
+                if (input.path === 'src/types.ts') {
+                    return { status: 'timed_out', language: 'typescript', parseMs: 2_500 };
+                }
+                return realAnalyzer.analyze(input);
+            },
+        };
+
+        try {
+            const result = await fixture.ingest({ analyzer });
+
+            expect(result.analysis).toMatchObject({ filesFailed: 1, filesTimedOut: 1, filesAnalyzed: 7 });
+
+            const outcomes = await listFileAnalyses(schema.pool, result.analysisRunId);
+            expect(outcomes.find((outcome) => outcome.path === 'src/greeter.ts')).toMatchObject({
+                status: 'failed',
+                language: 'typescript',
+                errorMessage: 'simulated parser crash',
+                symbolCount: 0,
+            });
+            expect(outcomes.find((outcome) => outcome.path === 'src/types.ts')).toMatchObject({
+                status: 'timed_out',
+                diagnostics: { parseMs: 2_500 },
+            });
+
+            const symbols = await listSymbols(schema.pool, result.analysisRunId);
+            expect(symbols.some((symbol) => symbol.path === 'src/greeter.ts')).toBe(false);
+            expect(symbols.map((symbol) => symbol.qualifiedName)).toContain('main');
+
+            // The failed file still exists, so imports of it still resolve.
+            const edges = await listDependencyEdges(schema.pool, result.analysisRunId);
+            expect(edges.map((edge) => [edge.sourcePath, edge.targetPath])).toContainEqual([
+                'src/index.ts',
+                'src/greeter.ts',
+            ]);
+        } finally {
+            realAnalyzer.dispose();
+        }
+    });
+
+    it('rolls back a run whose database writes fail and keeps the previous results', async () => {
+        const fixture = createFixtureRepository();
+        const first = await fixture.ingest();
+        const firstSymbols = await listSymbols(schema.pool, first.analysisRunId);
+        const firstEdges = await listDependencyEdges(schema.pool, first.analysisRunId);
+
+        await schema.pool.query(`
+            CREATE FUNCTION fail_edge_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'simulated dependency edge write failure';
+            END $$;
+            CREATE TRIGGER fail_edge_writes BEFORE INSERT ON dependency_edges
+                FOR EACH STATEMENT EXECUTE FUNCTION fail_edge_writes();
+        `);
+
+        try {
+            fixture.files.set('src/types.ts', 'export interface Config {\n    name: string;\n    id: number;\n}\n');
+
+            await expect(fixture.ingest()).rejects.toThrow('simulated dependency edge write failure');
+        } finally {
+            await schema.pool.query(
+                'DROP TRIGGER fail_edge_writes ON dependency_edges; DROP FUNCTION fail_edge_writes();'
+            );
+        }
+
+        const failedRun = await schema.pool.query(
+            `SELECT id, status, error_summary FROM analysis_runs
+             WHERE repository_id = $1 ORDER BY created_at DESC LIMIT 1`,
+            [first.repositoryId]
+        );
+        expect(failedRun.rows[0]).toMatchObject({
+            status: 'failed',
+            error_summary: 'simulated dependency edge write failure',
+        });
+
+        const failedRunId = failedRun.rows[0].id;
+        for (const table of ['symbols', 'module_references', 'file_analyses', 'code_chunks', 'dependency_edges']) {
+            expect(
+                await count(`SELECT count(*) AS n FROM ${table} WHERE analysis_run_id = $1`, [failedRunId]),
+                table
+            ).toBe(0);
+        }
+
+        // The changed file's metadata rolled back with everything else.
+        const typesBlob = await schema.pool.query(
+            "SELECT blob_sha FROM repository_files WHERE repository_id = $1 AND path = 'src/types.ts'",
+            [first.repositoryId]
+        );
+        expect(typesBlob.rows[0].blob_sha).toBe(createHash('sha1').update(FIXTURE['src/types.ts']!).digest('hex'));
+
+        const latest = await getLatestSucceededRun(schema.pool, first.repositoryId);
+        expect(latest?.id).toBe(first.analysisRunId);
+        expect(await listSymbols(schema.pool, first.analysisRunId)).toEqual(firstSymbols);
+        expect(await listDependencyEdges(schema.pool, first.analysisRunId)).toEqual(firstEdges);
+
+        // Without the fault, the same change ingests successfully.
+        const retried = await fixture.ingest();
+        expect(github.downloads).toContain('src/types.ts');
+        expect((await getLatestSucceededRun(schema.pool, first.repositoryId))?.id).toBe(retried.analysisRunId);
+    });
+
+    it('re-analyzes every file when the previous run used another analyzer version', async () => {
+        const fixture = createFixtureRepository();
+        const first = await fixture.ingest();
+        await schema.pool.query("UPDATE analysis_runs SET analyzer_version = 'codeatlas-v1' WHERE id = $1", [
+            first.analysisRunId,
+        ]);
+        github.downloads.length = 0;
+
+        const second = await fixture.ingest();
+
+        expect(second.analysis.reusedPreviousAnalysis).toBe(false);
+        expect([...github.downloads].sort()).toEqual(Object.keys(FIXTURE).sort());
+        expect(second.chunksCreated).toBe(first.chunksCreated);
+        expect(await listSymbols(schema.pool, second.analysisRunId)).toEqual(
+            await listSymbols(schema.pool, first.analysisRunId)
+        );
+        expect(await count('SELECT count(*) AS n FROM code_chunks WHERE analysis_run_id = $1', [second.analysisRunId]))
+            .toBe(await count('SELECT count(*) AS n FROM code_chunks WHERE analysis_run_id = $1', [first.analysisRunId]));
+    });
+
+    it('does not analyze oversized or binary files', async () => {
+        const fixture = createFixtureRepository({
+            'src/index.ts': 'export const ok = true;\n',
+            'src/huge.ts': { size: 2_000_000 },
+            'assets/logo.bin': '\u0000\u0001binary',
+        });
+        const result = await fixture.ingest();
+
+        expect(result.oversizedFiles).toBe(1);
+        expect(result.binaryFiles).toBe(1);
+        expect((await listFileAnalyses(schema.pool, result.analysisRunId)).map((outcome) => outcome.path)).toEqual([
+            'src/index.ts',
+        ]);
+    });
+});

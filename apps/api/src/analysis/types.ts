@@ -142,7 +142,8 @@ export type AnalysisResult =
     | { status: 'analyzed'; analysis: FileAnalysis }
     | { status: 'skipped'; reason: SkipReason; language: LanguageId | null }
     | { status: 'timed_out'; language: LanguageId; parseMs: number }
-    | { status: 'failed'; language: LanguageId; error: string };
+    /** `language` is null only when the language could not be determined. */
+    | { status: 'failed'; language: LanguageId | null; error: string };
 
 export interface AnalyzeFileInput {
     path: string;

@@ -20,7 +20,7 @@ Milestone 1 foundation scaffold. The dashboard currently uses clearly labeled sa
 1. Copy `.env.example` to `.env`.
 2. Set `DATABASE_URL` to your local PostgreSQL connection string.
 3. Run `npm install`.
-4. Apply the initial schema: `psql "$DATABASE_URL" -f db/migrations/001_initial_schema.sql`
+4. Apply the migrations in order: `for f in db/migrations/0*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"; done` (on an existing database, apply only the ones not yet applied; see `docs/CODE_INTELLIGENCE.md`)
 5. Run both apps: `npm run dev`
 
 Frontend: http://localhost:5173  
@@ -32,7 +32,7 @@ API health: http://localhost:4000/api/health
 - `npm run typecheck` — type-check both workspaces
 
 ## Architecture
-See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, and `docs/ROADMAP.md`.
+See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/ANALYSIS.md`, `docs/CODE_INTELLIGENCE.md`, and `docs/ROADMAP.md`.
 
 ## Security principles
 - Never store GitHub access tokens in plaintext.

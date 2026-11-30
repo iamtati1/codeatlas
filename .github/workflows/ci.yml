@@ -3,9 +3,14 @@ name: CodeAtlas CI
 
 on:
   push:
-    branches: [main, draft]
+    branches:
+      - main
+      - draft
+      - feat/persistent-code-intelligence
   pull_request:
-    branches: [main, draft]
+    branches:
+      - main
+      - draft
 
 jobs:
   validate:

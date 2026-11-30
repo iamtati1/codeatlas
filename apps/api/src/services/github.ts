@@ -81,3 +81,31 @@ export async function getRepositoryFileTree(
         commitSha: branch.data.commit.sha,
     };
 }
+
+export async function getGitHubBlobContent(
+    owner: string,
+    repo: string,
+    sha: string
+): Promise<Buffer> {
+    const { data } = await octokit.rest.git.getBlob({
+        owner,
+        repo,
+        file_sha: sha,
+    });
+
+    if (data.encoding !== 'base64') {
+        throw new Error(
+            `Unsupported GitHub blob encoding: ${data.encoding}`
+        );
+    }
+
+    const content = Buffer.from(data.content, 'base64');
+
+    if (content.length !== data.size) {
+        throw new Error(
+            `GitHub blob size mismatch. Expected ${data.size} bytes, received ${content.length} bytes.`
+        );
+    }
+
+    return content;
+}

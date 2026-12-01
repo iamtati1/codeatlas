@@ -50,7 +50,15 @@ export function AppShell() {
           >
             <Workflow size={17} /><span>Dependency graph</span><span className="soon">PER REPO</span>
           </Link>
-          <button className="nav-item" disabled><Bot size={17} /><span>AI assistant</span><span className="soon">SOON</span></button>
+          {/* The assistant is per repository (its Assistant tab), so this opens the repository list. */}
+          <Link
+            to="/repositories"
+            className="nav-item"
+            aria-label="AI assistant (per repository)"
+            title="Choose a repository, then open its Assistant tab"
+          >
+            <Bot size={17} /><span>AI assistant</span><span className="soon">PER REPO</span>
+          </Link>
         </nav>
         <div className="sidebar-bottom">
           <button className="nav-item"><Settings2 size={17} /><span>Settings</span></button>

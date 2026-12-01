@@ -4,6 +4,7 @@ import { EmptyState } from './components/states';
 import { DashboardPage } from './pages/DashboardPage';
 import { RepositoriesPage } from './pages/RepositoriesPage';
 import { RepositoryArchitecturePage } from './pages/RepositoryArchitecturePage';
+import { RepositoryAssistantPage } from './pages/RepositoryAssistantPage';
 import { RepositoryCodePage } from './pages/RepositoryCodePage';
 import { RepositoryDependenciesPage } from './pages/RepositoryDependenciesPage';
 import { RepositoryPage } from './pages/RepositoryPage';
@@ -20,6 +21,7 @@ export function AppRoutes() {
         <Route path="repositories/:repositoryId/code" element={<RepositoryCodePage />} />
         <Route path="repositories/:repositoryId/symbols" element={<RepositorySymbolsPage />} />
         <Route path="repositories/:repositoryId/dependencies" element={<RepositoryDependenciesPage />} />
+        <Route path="repositories/:repositoryId/assistant" element={<RepositoryAssistantPage />} />
         <Route path="*" element={<section className="page"><EmptyState title="Page not found" /></section>} />
       </Route>
     </Routes>

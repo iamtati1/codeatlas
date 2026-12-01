@@ -1,5 +1,10 @@
+import { createSseParser } from '../lib/sse';
 import type {
+  AiStatus,
+  AnswerEvent,
   ArchitectureOverview,
+  ConversationDetail,
+  ConversationSummary,
   DependencyOverview,
   DirectoryListing,
   FileDependencies,
@@ -83,6 +88,23 @@ export const api = {
   getFileContent: (repositoryId: string, path: string) =>
     request<FileContent>(repositoryPath(repositoryId, '/files/content', { path })),
 
+  getAiStatus: () => request<AiStatus>('/api/v1/ai/status'),
+
+  listConversations: (repositoryId: string) =>
+    request<{ conversations: ConversationSummary[] }>(repositoryPath(repositoryId, '/conversations', {})),
+
+  createConversation: (repositoryId: string, title?: string) =>
+    request<{ conversation: ConversationSummary }>(repositoryPath(repositoryId, '/conversations', {}), {
+      method: 'POST',
+      body: JSON.stringify(title ? { title } : {}),
+    }),
+
+  getConversation: (repositoryId: string, conversationId: string) =>
+    request<ConversationDetail>(repositoryPath(repositoryId, `/conversations/${encodeURIComponent(conversationId)}`, {})),
+
+  askQuestion: (repositoryId: string, conversationId: string, content: string, options: { signal?: AbortSignal; onEvent: (event: AnswerEvent) => void }) =>
+    streamAnswer(repositoryPath(repositoryId, `/conversations/${encodeURIComponent(conversationId)}/messages`, {}), content, options),
+
   getArchitecture: (repositoryId: string) =>
     request<ArchitectureOverview>(repositoryPath(repositoryId, '/architecture', {})),
 
@@ -102,6 +124,55 @@ export const api = {
       })
     ),
 };
+
+/**
+ * Posts a question and reads the answer as server-sent events. Errors before
+ * streaming (AI disabled, not analyzed, answer in progress) reject with an
+ * ApiError; errors during streaming arrive as `error` events.
+ */
+async function streamAnswer(
+  path: string,
+  content: string,
+  { signal, onEvent }: { signal?: AbortSignal; onEvent: (event: AnswerEvent) => void }
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method: 'POST',
+      headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+      signal,
+    });
+  } catch (error) {
+    if ((error as { name?: string }).name === 'AbortError') throw error;
+    throw new ApiError(0, 'network_error', 'Could not reach the CodeAtlas API.');
+  }
+
+  if (!response.ok || !response.body) {
+    const body = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string; details?: unknown } } | null;
+    throw new ApiError(
+      response.status,
+      body?.error?.code ?? 'http_error',
+      body?.error?.message ?? `The request failed with status ${response.status}.`,
+      body?.error?.details
+    );
+  }
+
+  const parser = createSseParser((event, data) => {
+    try {
+      onEvent({ event, data: JSON.parse(data) } as AnswerEvent);
+    } catch {
+      // Ignore malformed events rather than failing the whole answer.
+    }
+  });
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parser.push(value);
+  }
+  parser.flush();
+}
 
 function repositoryPath(repositoryId: string, suffix: string, query: Record<string, string | undefined>): string {
   const search = new URLSearchParams();

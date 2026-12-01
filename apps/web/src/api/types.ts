@@ -319,3 +319,63 @@ export interface ArchitectureOverview {
   };
   limits: { topFiles: number; failedFiles: number };
 }
+
+export interface AiStatus {
+  enabled: boolean;
+  provider: string | null;
+  reason: string | null;
+  message?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export type CitationCurrentStatus = 'current' | 'unchanged' | 'changed' | 'missing';
+
+export interface Citation {
+  ordinal: number;
+  path: string;
+  kind: 'code' | 'docs';
+  startLine: number;
+  endLine: number;
+  citedText: string;
+  citedTextSha256: string;
+  analysisRunId: string;
+  /** Present when read back from a saved conversation. */
+  verified?: boolean;
+  currentStatus?: CitationCurrentStatus;
+}
+
+export type MessageStatus = 'streaming' | 'complete' | 'insufficient_evidence' | 'failed' | 'cancelled';
+
+export interface ConversationMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  status: MessageStatus;
+  errorCode: string | null;
+  analysisRunId: string | null;
+  commitSha: string | null;
+  stale: boolean;
+  createdAt: string;
+  completedAt: string | null;
+  citations: Citation[];
+}
+
+export interface ConversationDetail {
+  conversation: { id: string; title: string };
+  latestSnapshot: { runId: string; commitSha: string } | null;
+  messages: ConversationMessage[];
+}
+
+export type AnswerEvent =
+  | { event: 'start'; data: { conversationId: string; userMessageId: string; assistantMessageId: string; snapshot: Snapshot; evidenceCount: number } }
+  | { event: 'delta'; data: { text: string } }
+  | { event: 'citations'; data: { citations: Citation[] } }
+  | { event: 'done'; data: { assistantMessageId: string; status: MessageStatus; content: string; rejectedCitations: number } }
+  | { event: 'error'; data: { code: string; message: string } };

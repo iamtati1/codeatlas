@@ -124,3 +124,31 @@ a.nav-item{text-decoration:none;cursor:pointer}.nav-item:disabled{opacity:.7;cur
 @media(max-width:1050px){.architecture-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.architecture-columns{grid-template-columns:1fr}.architecture-section{padding:12px}}
 @media(max-width:420px){.architecture-stats{grid-template-columns:1fr}}
+
+/* Milestone 4: repository assistant */
+.assistant-layout{display:grid;grid-template-columns:minmax(200px,260px) minmax(0,1fr);gap:16px;align-items:start}
+.assistant-sidebar,.assistant-pane{border:1px solid #242e43;background:#0e1626;border-radius:9px;padding:14px;min-width:0}
+.assistant-sidebar .new-conversation{text-decoration:none;justify-content:center;margin-bottom:12px}
+.conversation-list{list-style:none;margin:0;padding:0;display:grid;gap:2px}.conversation-list a{display:block;padding:7px 9px;border-radius:6px;color:#cbd1df;text-decoration:none;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.conversation-list a:hover{background:#151f32}.conversation-list a.selected{background:#211f3d;color:#c3baff}
+.assistant-pane{display:flex;flex-direction:column;gap:12px;min-height:420px}
+.back-to-conversations{display:none}
+.ai-disabled{color:#5dc6a0;margin-bottom:0}
+.example-questions{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px}.example-questions .quiet-button{cursor:pointer}
+.message-log{display:grid;gap:12px}
+.message{border-radius:9px;padding:12px 14px;min-width:0}.message.user{background:#211f3d;border:1px solid #3a3470;justify-self:end;max-width:85%}.message.assistant{background:#111a2b;border:1px solid #242e43}
+.message-text{margin:0;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;color:#dfe3ee}
+.message-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;font-size:10px;color:#8591a8}.message-meta code{color:#cbd1df}
+.message.assistant.failed,.message.assistant.cancelled{border-color:#4a2a33}.message.assistant.failed .message-text,.message.assistant.cancelled .message-text{color:#8e9ab0}
+.notice.insufficient{color:#d4a85d;margin:0}
+.citation-marker{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 4px;margin:0 2px;border-radius:4px;background:#2a2550;color:#c3baff;font-size:10px;font-weight:700;text-decoration:none;vertical-align:text-top}.citation-marker:hover,.citation-marker:focus-visible{background:#3d3670}.citation-marker.pending{background:#1b2232;color:#8591a8}
+.citation-list{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}
+.citation-card{border:1px solid #242e43;border-radius:7px;padding:8px 10px;background:#0b1120}.citation-card.changed,.citation-card.missing{border-color:#4a3d22}.citation-card:target{outline:2px solid #8c7cf6}
+.citation-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:11px}
+.citation-number{display:inline-grid;place-items:center;min-width:18px;height:18px;border-radius:4px;background:#2a2550;color:#c3baff;font-size:10px;font-weight:700}
+.citation-path{display:inline-flex;align-items:center;gap:5px;color:#a89cff;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}.citation-path:hover{text-decoration:underline}
+.citation-card details{margin-top:6px}.citation-card summary{cursor:pointer;font-size:10px;color:#8591a8}
+.cited-text{margin:6px 0 0;max-height:280px;overflow:auto;background:#090e1b;border:1px solid #1c2436;border-radius:6px;padding:6px 0;font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:#dfe3ee}.cited-text code{display:block;min-width:max-content}
+.composer{display:flex;gap:8px;align-items:flex-end;margin-top:auto;border-top:1px solid #20283a;padding-top:12px}
+.composer textarea{flex:1;min-width:0;resize:vertical;min-height:44px;max-height:200px;background:#0b1120;border:1px solid #2a354b;border-radius:7px;color:#e8eaf2;font:inherit;font-size:13px;padding:10px 12px}.composer textarea:focus{outline:2px solid #6d61c8;outline-offset:1px}.composer textarea:disabled{opacity:.6}
+.composer .quiet-button,.composer .primary-button{flex-shrink:0;cursor:pointer}
+@media(max-width:760px){.assistant-layout{grid-template-columns:1fr}.assistant-layout.has-conversation .assistant-sidebar{display:none}.assistant-layout.has-conversation .back-to-conversations{display:inline-flex}.message.user{max-width:100%}.assistant-pane{padding:10px}}

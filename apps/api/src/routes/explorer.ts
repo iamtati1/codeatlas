@@ -15,6 +15,8 @@ import {
     loadFileDependencies,
 } from '../services/dependency-queries.js';
 import { parseRepositoryPath } from '../services/explorer-paths.js';
+import { MAX_QUESTION_LENGTH } from '../services/retrieval/query.js';
+import { retrieveEvidence } from '../services/retrieval/retrieve.js';
 import {
     getFileContent,
     getFileDetail,
@@ -31,6 +33,8 @@ const treeQuery = z.object({
 });
 
 const fileQuery = z.object({ path: z.unknown() });
+
+const evidenceQuery = z.object({ q: z.string().trim().min(1).max(MAX_QUESTION_LENGTH) });
 
 const symbolQuery = z.object({
     q: z.string().trim().max(200).default(''),
@@ -180,6 +184,19 @@ export function createExplorerRouter({
                 loadFileDependencies(client, context, path)
             );
             response.json({ snapshot, ...buildFileDependencies(raw) });
+        })
+    );
+
+    // Deterministic retrieval only (no AI): which source would answer `q`.
+    router.get(
+        '/repositories/:repositoryId/evidence',
+        asyncHandler(async (request, response) => {
+            const user = getRequestUser(response);
+            const { q } = parseRequest(evidenceQuery, request.query);
+            const { snapshot, raw } = await withDependencyGraph(request.params.repositoryId, user.id, (client, context) =>
+                retrieveEvidence(client, context, q)
+            );
+            response.json({ snapshot, ...raw });
         })
     );
 

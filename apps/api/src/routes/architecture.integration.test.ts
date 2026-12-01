@@ -258,6 +258,74 @@ describe.skipIf(!TEST_DATABASE_URL)('architecture overview API (PostgreSQL)', ()
         });
     });
 
+    describe('dependency summary', () => {
+        it('reports edges and import statements by resolution as separate units', () => {
+            // index -> util, util -> index, view -> util (type only), legacy -> util
+            expect(body.dependencies.edges).toEqual({ total: 4, typeOnly: 1 });
+            // Statements: 4 resolved, 1 unresolved ('./missing'), 3 external (react twice, node:fs).
+            expect(body.dependencies.references).toEqual({
+                resolved: 4,
+                unresolved: 1,
+                external: 3,
+                typeOnly: 1,
+                selfReferences: 0,
+                externalSpecifiers: 2,
+            });
+            expect(body.health.unresolvedReferences).toBe(1);
+        });
+
+        it('ranks the most-imported and most-importing files', () => {
+            expect(body.dependencies.topIncoming).toEqual({
+                total: 2,
+                complete: true,
+                files: [
+                    { path: 'src/util.ts', count: 3 },
+                    { path: 'src/index.ts', count: 1 },
+                ],
+            });
+            expect(body.dependencies.topOutgoing.files).toEqual([
+                { path: 'lib/legacy.js', count: 1 },
+                { path: 'src/index.ts', count: 1 },
+                { path: 'src/util.ts', count: 1 },
+                { path: 'src/view.tsx', count: 1 },
+            ]);
+        });
+
+        it('summarizes cycles with the Phase 3 algorithm', () => {
+            expect(body.dependencies.cycles).toEqual({
+                computed: true,
+                edgeBudget: 50_000,
+                count: 1,
+                largest: 2,
+                typeOnlyDependent: 0,
+                filesInCycles: 2,
+            });
+        });
+
+        it('caps rankings at 10 and says how many files there were', async () => {
+            const files: Record<string, string> = { 'target.ts': 'export const t = 1;\n' };
+            for (let index = 0; index < 12; index++) {
+                files[`importer${String(index).padStart(2, '0')}.ts`] = "import { t } from './target';\nexport const x = t;\n";
+            }
+            const repo = await ingestFixture(files);
+            const response = await request(owner).get(api(repo.repositoryId));
+            expect(response.body.dependencies.topOutgoing).toMatchObject({ total: 12, complete: false });
+            expect(response.body.dependencies.topOutgoing.files).toHaveLength(10);
+            expect(response.body.dependencies.topIncoming.files).toEqual([{ path: 'target.ts', count: 12 }]);
+        });
+
+        it('reports confirmed zeros for a repository without imports', async () => {
+            const repo = await ingestFixture({ 'a.ts': 'export const a = 1;\n', 'README.md': '# a\n' });
+            const response = await request(owner).get(api(repo.repositoryId));
+            expect(response.body.dependencies).toMatchObject({
+                edges: { total: 0, typeOnly: 0 },
+                references: { resolved: 0, unresolved: 0, external: 0 },
+                topIncoming: { total: 0, complete: true, files: [] },
+                cycles: { computed: true, count: 0, largest: 0 },
+            });
+        });
+    });
+
     describe('snapshots', () => {
         it('counts files kept from an earlier tree when GitHub truncates the tree', async () => {
             const repo = await ingestFixture({ 'a.ts': 'export const a = 1;\n', 'b.ts': 'export const b = 2;\n', 'c.md': '# c\n' });

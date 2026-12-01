@@ -1,5 +1,7 @@
 import type { PoolClient } from 'pg';
 import { SYMBOL_KINDS } from '../analysis/types.js';
+import { analyzeCycles, type GraphEdge } from './dependency-graph.js';
+import { countRunEdges, DEPENDENCY_LIMITS, loadCycleEdges, RUN_EDGES } from './dependency-queries.js';
 import { classifyFile, type ExplorerContext, type FileStatus } from './explorer-queries.js';
 
 /**
@@ -11,7 +13,8 @@ import { classifyFile, type ExplorerContext, type FileStatus } from './explorer-
  * filesAnalyzed, ...) describe what one ingestion did, not the snapshot,
  * so they are never used here; only `totalFiles` and `treeTruncated` are.
  *
- * `load*` only queries; `build*` is pure and runs after the transaction.
+ * `load*` only queries; `build*` is pure and runs after the transaction,
+ * so cycle detection (Phase 3's, with its edge budget) holds no connection.
  */
 
 export const ARCHITECTURE_LIMITS = {
@@ -55,6 +58,93 @@ export interface ArchitectureRaw {
     symbolGroups: { kind: string; language: string | null; symbols: number }[];
     topSymbolFiles: { total: number; files: { path: string; language: string | null; symbols: number }[] };
     failedFiles: { total: number; files: { path: string; status: string; error: string | null }[] };
+    dependencies: DependencySummaryRaw;
+}
+
+interface RankedFiles {
+    total: number;
+    files: { path: string; count: number }[];
+}
+
+export interface DependencySummaryRaw {
+    edges: { total: number; typeOnly: number };
+    references: {
+        resolved: number;
+        unresolved: number;
+        external: number;
+        typeOnly: number;
+        selfReferences: number;
+        externalSpecifiers: number;
+    };
+    topIncoming: RankedFiles;
+    topOutgoing: RankedFiles;
+    /** Every edge of the run for cycle detection; null over Phase 3's budget. */
+    cycleEdges: GraphEdge[] | null;
+}
+
+/**
+ * Dependency totals from the Phase 3 data of the same run: file-to-file
+ * edges (dependency_edges) and import statements by resolution
+ * (module_references) are different units and are reported separately.
+ */
+async function loadDependencySummary(db: PoolClient, runId: string): Promise<DependencySummaryRaw> {
+    const edges = await db.query(
+        `
+        SELECT count(*)::int AS total,
+               count(*) FILTER (WHERE coalesce(e.metadata->>'typeOnly', '') = 'true')::int AS type_only
+        FROM dependency_edges e
+        WHERE ${RUN_EDGES}
+        `,
+        [runId]
+    );
+
+    const references = await db.query(
+        `
+        SELECT count(*) FILTER (WHERE resolution = 'resolved')::int AS resolved,
+               count(*) FILTER (WHERE resolution = 'unresolved')::int AS unresolved,
+               count(*) FILTER (WHERE resolution = 'external')::int AS external,
+               count(*) FILTER (WHERE resolution IS NOT NULL AND is_type_only)::int AS type_only,
+               count(*) FILTER (WHERE resolution = 'resolved' AND resolved_file_id = repository_file_id)::int AS self_references,
+               count(DISTINCT specifier) FILTER (WHERE resolution = 'external')::int AS external_specifiers
+        FROM module_references
+        WHERE analysis_run_id = $1
+        `,
+        [runId]
+    );
+
+    const ranked = async (column: 'source_file_id' | 'target_file_id'): Promise<RankedFiles> => {
+        const result = await db.query(
+            `
+            SELECT rf.path, count(*)::int AS count, count(*) OVER ()::int AS total
+            FROM dependency_edges e
+            JOIN repository_files rf ON rf.id = e.${column}
+            WHERE ${RUN_EDGES}
+            GROUP BY rf.path
+            ORDER BY count(*) DESC, rf.path COLLATE "C"
+            LIMIT $2
+            `,
+            [runId, ARCHITECTURE_LIMITS.topFiles]
+        );
+        return { total: result.rows[0]?.total ?? 0, files: result.rows.map((row) => ({ path: row.path, count: row.count })) };
+    };
+
+    const totals = edges.rows[0];
+    const refs = references.rows[0];
+
+    return {
+        edges: { total: totals.total, typeOnly: totals.type_only },
+        references: {
+            resolved: refs.resolved,
+            unresolved: refs.unresolved,
+            external: refs.external,
+            typeOnly: refs.type_only,
+            selfReferences: refs.self_references,
+            externalSpecifiers: refs.external_specifiers,
+        },
+        topIncoming: await ranked('target_file_id'),
+        topOutgoing: await ranked('source_file_id'),
+        cycleEdges: await loadCycleEdges(db, runId, await countRunEdges(db, runId)),
+    };
 }
 
 export async function loadArchitectureSummary(db: PoolClient, context: ExplorerContext): Promise<ArchitectureRaw> {
@@ -167,8 +257,27 @@ export async function loadArchitectureSummary(db: PoolClient, context: ExplorerC
             total: failed.rows[0]?.total ?? 0,
             files: failed.rows.map((row) => ({ path: row.path, status: row.status, error: row.error_message })),
         },
+        dependencies: await loadDependencySummary(db, runId),
     };
 }
+
+/** Cycle summary via Phase 3's analysis; null fields when the budget prevented it. */
+function summarizeCycles(cycleEdges: GraphEdge[] | null) {
+    if (!cycleEdges) {
+        return { computed: false, edgeBudget: DEPENDENCY_LIMITS.cycleEdgeBudget, count: null, largest: null, typeOnlyDependent: null, filesInCycles: null };
+    }
+    const { cycles } = analyzeCycles(cycleEdges);
+    return {
+        computed: true,
+        edgeBudget: DEPENDENCY_LIMITS.cycleEdgeBudget,
+        count: cycles.length,
+        largest: cycles[0]?.paths.length ?? 0,
+        typeOnlyDependent: cycles.filter((cycle) => cycle.typeOnlyDependent).length,
+        filesInCycles: cycles.reduce((sum, cycle) => sum + cycle.paths.length, 0),
+    };
+}
+
+const ranked = (list: RankedFiles) => ({ total: list.total, complete: list.files.length === list.total, files: list.files });
 
 function zeroes<K extends string>(keys: readonly K[]): Record<K, number> {
     return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
@@ -271,11 +380,19 @@ export function buildArchitectureSummary(raw: ArchitectureRaw, context: Explorer
             notInSnapshot: byStatus.not_in_snapshot,
             syntaxErrors,
             symbolLimitHit,
+            unresolvedReferences: raw.dependencies.references.unresolved,
             failedFiles: {
                 total: raw.failedFiles.total,
                 complete: raw.failedFiles.files.length === raw.failedFiles.total,
                 files: raw.failedFiles.files,
             },
+        },
+        dependencies: {
+            edges: raw.dependencies.edges,
+            references: raw.dependencies.references,
+            topIncoming: ranked(raw.dependencies.topIncoming),
+            topOutgoing: ranked(raw.dependencies.topOutgoing),
+            cycles: summarizeCycles(raw.dependencies.cycleEdges),
         },
         limits: { ...ARCHITECTURE_LIMITS },
     };

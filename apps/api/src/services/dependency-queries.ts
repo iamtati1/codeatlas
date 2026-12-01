@@ -29,7 +29,7 @@ export const DEPENDENCY_LIMITS = {
 } as const;
 
 /** File-level import edges of one run (excludes any future symbol-level edges). */
-const RUN_EDGES = `
+export const RUN_EDGES = `
     e.analysis_run_id = $1
     AND e.kind = 'imports'
     AND e.source_symbol_id IS NULL
@@ -78,13 +78,13 @@ function edgeDetails(metadata: EdgeMetadata) {
     };
 }
 
-async function countRunEdges(db: PoolClient, runId: string): Promise<number> {
+export async function countRunEdges(db: PoolClient, runId: string): Promise<number> {
     const result = await db.query(`SELECT count(*)::int AS count FROM dependency_edges e WHERE ${RUN_EDGES}`, [runId]);
     return result.rows[0].count;
 }
 
 /** Every edge of the run as paths, for cycle detection; null over the budget. */
-async function loadCycleEdges(db: PoolClient, runId: string, edgeCount: number): Promise<GraphEdge[] | null> {
+export async function loadCycleEdges(db: PoolClient, runId: string, edgeCount: number): Promise<GraphEdge[] | null> {
     if (edgeCount > DEPENDENCY_LIMITS.cycleEdgeBudget) return null;
 
     const result = await db.query(

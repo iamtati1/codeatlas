@@ -29,6 +29,18 @@ function raw(overrides: Partial<ArchitectureRaw> = {}): ArchitectureRaw {
         symbolGroups: [],
         topSymbolFiles: { total: 0, files: [] },
         failedFiles: { total: 0, files: [] },
+        dependencies: dependencies(),
+        ...overrides,
+    };
+}
+
+function dependencies(overrides: Partial<ArchitectureRaw['dependencies']> = {}): ArchitectureRaw['dependencies'] {
+    return {
+        edges: { total: 0, typeOnly: 0 },
+        references: { resolved: 0, unresolved: 0, external: 0, typeOnly: 0, selfReferences: 0, externalSpecifiers: 0 },
+        topIncoming: { total: 0, files: [] },
+        topOutgoing: { total: 0, files: [] },
+        cycleEdges: [],
         ...overrides,
     };
 }
@@ -136,5 +148,55 @@ describe('buildArchitectureSummary', () => {
         );
         expect(summary.symbols.topFiles).toMatchObject({ total: 30, complete: false });
         expect(summary.health.failedFiles).toMatchObject({ total: 25, complete: false });
+    });
+
+    it('summarizes cycles with Phase 3 semantics, including type-only cycles', () => {
+        const summary = buildArchitectureSummary(
+            raw({
+                dependencies: dependencies({
+                    cycleEdges: [
+                        { source: 'a.ts', target: 'b.ts', typeOnly: false },
+                        { source: 'b.ts', target: 'a.ts', typeOnly: false },
+                        { source: 'x.ts', target: 'y.ts', typeOnly: false },
+                        { source: 'y.ts', target: 'z.ts', typeOnly: true },
+                        { source: 'z.ts', target: 'x.ts', typeOnly: false },
+                    ],
+                }),
+            }),
+            context()
+        );
+        expect(summary.dependencies.cycles).toEqual({
+            computed: true,
+            edgeBudget: 50_000,
+            count: 2,
+            largest: 3,
+            typeOnlyDependent: 1,
+            filesInCycles: 5,
+        });
+    });
+
+    it('reports cycles as not computed, never zero, when the edge budget prevented it', () => {
+        const summary = buildArchitectureSummary(raw({ dependencies: dependencies({ cycleEdges: null }) }), context());
+        expect(summary.dependencies.cycles).toEqual({
+            computed: false,
+            edgeBudget: 50_000,
+            count: null,
+            largest: null,
+            typeOnlyDependent: null,
+            filesInCycles: null,
+        });
+    });
+
+    it('reports a confirmed zero for a graph without edges, and marks capped rankings', () => {
+        const empty = buildArchitectureSummary(raw(), context());
+        expect(empty.dependencies.cycles).toMatchObject({ computed: true, count: 0, largest: 0 });
+        expect(empty.dependencies.topIncoming).toEqual({ total: 0, complete: true, files: [] });
+
+        const capped = buildArchitectureSummary(
+            raw({ dependencies: dependencies({ topOutgoing: { total: 14, files: [{ path: 'hub.ts', count: 40 }] } }) }),
+            context()
+        );
+        expect(capped.dependencies.topOutgoing).toMatchObject({ total: 14, complete: false });
+        expect(capped.health.unresolvedReferences).toBe(0);
     });
 });

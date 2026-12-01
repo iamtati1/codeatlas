@@ -8,6 +8,7 @@ import { createApp } from './app.js';
 import { ConfigError, loadServerConfig, type ServerConfig } from './config.js';
 import { loadDevelopmentIdentity } from './http/identity.js';
 import { listen } from './http/listen.js';
+import { recoverInterruptedAnswers } from './services/ai/conversations.js';
 import { configureGitHub } from './services/github.js';
 import { recoverInterruptedJobs } from './services/ingestion-jobs.js';
 import { createIngestionRunner } from './services/ingestion-runner.js';
@@ -52,6 +53,11 @@ if (recovery.jobs.length > 0) {
       `${recovery.analysisRuns.length} analysis run(s), and ` +
       `${recovery.repositories.length} repository status(es) as failed.`
   );
+}
+
+const interruptedAnswers = await recoverInterruptedAnswers(pool);
+if (interruptedAnswers > 0) {
+  console.warn(`Marked ${interruptedAnswers} interrupted answer(s) as failed.`);
 }
 
 const runner = createIngestionRunner({ pool });

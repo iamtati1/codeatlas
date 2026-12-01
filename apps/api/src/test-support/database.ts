@@ -23,6 +23,7 @@ export const MIGRATIONS = [
     '002_allow_pending_content_hashes.sql',
     '003_persistent_code_intelligence.sql',
     '004_ingestion_jobs.sql',
+    '005_assistant_conversations.sql',
 ] as const;
 
 export type MigrationName = (typeof MIGRATIONS)[number];

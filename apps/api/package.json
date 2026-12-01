@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run src",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "prune-runs": "tsx src/scripts/prune-runs.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",

@@ -246,3 +246,76 @@ export interface DependencyOverview {
   cycles: OverviewCycle[];
   topFiles: { path: string; incoming: number; outgoing: number }[];
 }
+
+export type FileStatusCounts = Record<FileStatus, number>;
+
+export interface RankedFiles {
+  total: number;
+  complete: boolean;
+  files: { path: string; count: number }[];
+}
+
+export interface ArchitectureOverview {
+  snapshot: Snapshot;
+  /** The tree was not truncated. */
+  complete: boolean;
+  latestRun: {
+    status: string;
+    createdAt: string;
+    completedAt: string | null;
+    errorSummary: string | null;
+    isSnapshot: boolean;
+  } | null;
+  files: {
+    /** Files in the run's GitHub tree; null when the run did not record it. */
+    inTree: number | null;
+    stored: number;
+    leftoverFromEarlierTree: number | null;
+    byStatus: FileStatusCounts;
+    skippedByReason: Record<string, number>;
+  };
+  languages: {
+    totalFiles: number;
+    analyzedFiles: number;
+    entries: { language: string | null; files: number; analyzedFiles: number; symbols: number }[];
+  };
+  symbols: {
+    total: number;
+    byKind: Record<string, number>;
+    topFiles: { total: number; complete: boolean; files: { path: string; language: string | null; symbols: number }[] };
+  };
+  dependencies: {
+    edges: { total: number; typeOnly: number };
+    references: {
+      resolved: number;
+      unresolved: number;
+      external: number;
+      typeOnly: number;
+      selfReferences: number;
+      externalSpecifiers: number;
+    };
+    topIncoming: RankedFiles;
+    topOutgoing: RankedFiles;
+    cycles: {
+      computed: boolean;
+      edgeBudget: number;
+      count: number | null;
+      largest: number | null;
+      typeOnlyDependent: number | null;
+      filesInCycles: number | null;
+    };
+  };
+  health: {
+    treeTruncated: boolean;
+    leftoverFromEarlierTree: number | null;
+    failed: number;
+    timedOut: number;
+    unanalyzed: number;
+    notInSnapshot: number;
+    syntaxErrors: number;
+    symbolLimitHit: number;
+    unresolvedReferences: number;
+    failedFiles: { total: number; complete: boolean; files: { path: string; status: string; error: string | null }[] };
+  };
+  limits: { topFiles: number; failedFiles: number };
+}

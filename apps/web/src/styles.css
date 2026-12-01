@@ -98,3 +98,29 @@ a.nav-item{text-decoration:none;cursor:pointer}.nav-item:disabled{opacity:.7;cur
 @media(max-width:1050px){.dependency-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.neighborhood-graph,.layered-graph{display:none}.dependency-columns{grid-template-columns:1fr}.dependency-focus{flex-direction:column}}
 .dependencies-page .explorer-hint{text-align:left;margin:6px 0 10px}
+
+/* Milestone 3 phase 4: architecture overview */
+.architecture-page .explorer-hint{text-align:left;margin:8px 0}
+.snapshot-line{margin:0 0 14px}.snapshot-line code{font-size:11px;color:#cbd1df}
+.architecture-section{border:1px solid #242e43;background:#0e1626;border-radius:9px;padding:16px;margin-bottom:16px;min-width:0}
+.architecture-section h2{display:flex;align-items:center;gap:8px;font:600 15px 'Space Grotesk';margin:0 0 12px}.architecture-section h2 .count{font:600 10px 'DM Sans';color:#a89cff;background:#202644;border-radius:4px;padding:2px 6px}
+.architecture-section h3{font:600 12px 'Space Grotesk';margin:4px 0 8px;color:#cbd1df}
+.architecture-stats{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}.architecture-stats .stat-card{min-height:0}
+.architecture-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+.table-scroll{overflow-x:auto;margin-bottom:6px}
+.distribution-table{width:100%;border-collapse:collapse;font-size:12px}
+.distribution-caption{font-size:10px;color:#8591a8;margin:0 0 8px;line-height:1.5}
+.distribution-table th,.distribution-table td{padding:6px 8px;border-bottom:1px solid #1c2436;text-align:left;font-weight:400;vertical-align:middle}
+.distribution-table thead th{font-size:9px;letter-spacing:.6px;text-transform:uppercase;color:#697790;font-weight:600}
+.distribution-table .numeric{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.distribution-table tbody th{min-width:150px}.distribution-table tr.muted{color:#6c7891}
+.distribution-label{display:block;margin-bottom:4px}
+.distribution-bar{display:block;height:4px;border-radius:2px;background:#1b2337;overflow:hidden}.distribution-bar span{display:block;height:100%;background:#8c7cf6;border-radius:2px}
+.ranked-list{margin:0;padding-left:20px;display:grid;gap:5px;font-size:12px}.ranked-list li{padding-left:2px}
+.ranked-list a{color:#a89cff;text-decoration:none;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;margin-right:8px}.ranked-list a:hover{text-decoration:underline}
+.health-list{list-style:none;margin:0 0 8px;padding:0;display:grid;gap:6px}.health-list li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;padding:8px 10px;border-radius:6px;border-left:3px solid #2f3a52;background:#111a2b;font-size:12px}
+.health-list li.warning{border-left-color:#d4a85d}.health-list li.ok{border-left-color:#5dc6a0}
+.failure-message{white-space:pre-wrap;overflow-wrap:anywhere;flex-basis:100%}
+@media(max-width:1050px){.architecture-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.architecture-columns{grid-template-columns:1fr}.architecture-section{padding:12px}}
+@media(max-width:420px){.architecture-stats{grid-template-columns:1fr}}

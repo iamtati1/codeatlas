@@ -3,6 +3,7 @@ import { AppShell } from './components/AppShell';
 import { EmptyState } from './components/states';
 import { DashboardPage } from './pages/DashboardPage';
 import { RepositoriesPage } from './pages/RepositoriesPage';
+import { RepositoryArchitecturePage } from './pages/RepositoryArchitecturePage';
 import { RepositoryCodePage } from './pages/RepositoryCodePage';
 import { RepositoryDependenciesPage } from './pages/RepositoryDependenciesPage';
 import { RepositoryPage } from './pages/RepositoryPage';
@@ -15,6 +16,7 @@ export function AppRoutes() {
         <Route index element={<DashboardPage />} />
         <Route path="repositories" element={<RepositoriesPage />} />
         <Route path="repositories/:repositoryId" element={<RepositoryPage />} />
+        <Route path="repositories/:repositoryId/architecture" element={<RepositoryArchitecturePage />} />
         <Route path="repositories/:repositoryId/code" element={<RepositoryCodePage />} />
         <Route path="repositories/:repositoryId/symbols" element={<RepositorySymbolsPage />} />
         <Route path="repositories/:repositoryId/dependencies" element={<RepositoryDependenciesPage />} />

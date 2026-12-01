@@ -1,4 +1,5 @@
 import type {
+  ArchitectureOverview,
   DependencyOverview,
   DirectoryListing,
   FileDependencies,
@@ -81,6 +82,9 @@ export const api = {
 
   getFileContent: (repositoryId: string, path: string) =>
     request<FileContent>(repositoryPath(repositoryId, '/files/content', { path })),
+
+  getArchitecture: (repositoryId: string) =>
+    request<ArchitectureOverview>(repositoryPath(repositoryId, '/architecture', {})),
 
   getDependencyOverview: (repositoryId: string) =>
     request<DependencyOverview>(repositoryPath(repositoryId, '/dependencies', {})),

@@ -34,7 +34,7 @@ API health: http://localhost:4000/api/health
 - `npm test` — run API and web tests (set `TEST_DATABASE_URL` to include the PostgreSQL suites)
 
 ## Architecture
-See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/ANALYSIS.md`, `docs/CODE_INTELLIGENCE.md`, `docs/INGESTION.md`, `docs/EXPLORER.md`, `docs/DEPENDENCIES.md`, and `docs/ROADMAP.md`.
+See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/ANALYSIS.md`, `docs/CODE_INTELLIGENCE.md`, `docs/INGESTION.md`, `docs/EXPLORER.md`, `docs/DEPENDENCIES.md`, `docs/ARCHITECTURE_OVERVIEW.md`, and `docs/ROADMAP.md`.
 
 ## Security principles
 - Never store GitHub access tokens in plaintext.

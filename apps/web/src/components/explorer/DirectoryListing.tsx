@@ -2,19 +2,10 @@ import { FileText, Folder } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
+import { FILE_STATUS_LABELS } from '../../lib/file-status';
 import type { DirectoryEntry, Snapshot } from '../../api/types';
 import { EmptyState, LoadingState } from '../states';
 import { ExplorerError, isSnapshotChanged } from './ExplorerError';
-
-const STATUS_LABELS: Partial<Record<string, string>> = {
-  binary: 'binary',
-  empty: 'empty',
-  oversized: 'too large',
-  skipped: 'not analyzed',
-  failed: 'analysis failed',
-  timed_out: 'analysis timed out',
-  not_in_snapshot: 'not in snapshot',
-};
 
 type Load =
   | { state: 'loading' }
@@ -80,7 +71,7 @@ export function DirectoryListing({ repositoryId, path, selectedFile, linkTo, onS
       <ul aria-label={path ? `Contents of ${path}` : 'Repository root'}>
         {load.entries.map((entry) => {
           const selected = entry.type === 'file' && entry.path === selectedFile;
-          const note = entry.type === 'file' ? STATUS_LABELS[entry.status ?? ''] : undefined;
+          const note = entry.type === 'file' ? FILE_STATUS_LABELS[entry.status ?? ''] : undefined;
           return (
             <li key={entry.path}>
               <Link

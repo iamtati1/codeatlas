@@ -1,5 +1,7 @@
 import type {
+  DependencyOverview,
   DirectoryListing,
+  FileDependencies,
   FileContent,
   FileDetail,
   IngestionJob,
@@ -79,6 +81,12 @@ export const api = {
 
   getFileContent: (repositoryId: string, path: string) =>
     request<FileContent>(repositoryPath(repositoryId, '/files/content', { path })),
+
+  getDependencyOverview: (repositoryId: string) =>
+    request<DependencyOverview>(repositoryPath(repositoryId, '/dependencies', {})),
+
+  getFileDependencies: (repositoryId: string, path: string) =>
+    request<FileDependencies>(repositoryPath(repositoryId, '/dependencies/file', { path })),
 
   searchSymbols: (repositoryId: string, query: { q?: string; kind?: string; cursor?: string; limit?: number }) =>
     request<SymbolSearchPage>(

@@ -63,6 +63,8 @@ export interface Snapshot {
   commitSha: string;
   completedAt: string | null;
   analyzerVersion: string;
+  /** GitHub truncated the tree, so the snapshot may be missing files. */
+  treeTruncated?: boolean;
 }
 
 export type FileStatus =
@@ -158,4 +160,89 @@ export interface SymbolSearchPage {
   snapshot: Snapshot;
   symbols: SymbolSearchResult[];
   nextCursor: string | null;
+}
+
+export interface DependencyNode {
+  path: string;
+  status: FileStatus;
+  language: string | null;
+}
+
+export interface NeighborEdge extends DependencyNode {
+  referenceCount: number;
+  referenceKinds: string[];
+  specifiers: string[];
+  lines: number[];
+  typeOnly: boolean;
+  mutual: boolean;
+  /** Both files are in the focused file's cycle; null when cycles were not computed. */
+  inCycle: boolean | null;
+}
+
+export interface NeighborList {
+  total: number;
+  complete: boolean;
+  edges: NeighborEdge[];
+}
+
+export interface FileCycle {
+  computed: boolean;
+  inCycle: boolean;
+  size: number;
+  typeOnlyDependent: boolean;
+  paths: string[];
+  complete: boolean;
+}
+
+export interface FileDependencies {
+  snapshot: Snapshot;
+  file: DependencyNode;
+  outgoing: NeighborList;
+  incoming: NeighborList;
+  selfReferences: { specifier: string; kind: string; lines: number[] }[];
+  unresolved: { total: number; complete: boolean; references: { specifier: string; kind: string; typeOnly: boolean; lines: number[] }[] };
+  external: { total: number; complete: boolean; specifiers: { specifier: string; kinds: string[]; count: number; lines: number[] }[] };
+  cycle: FileCycle;
+  limits: { neighbors: number; unresolved: number; external: number };
+}
+
+export interface OverviewNode extends DependencyNode {
+  incoming: number;
+  outgoing: number;
+  cycleId: number | null;
+}
+
+export interface OverviewEdge {
+  source: string;
+  target: string;
+  typeOnly: boolean;
+  referenceCount: number;
+  referenceKinds: string[];
+  cycleId: number | null;
+}
+
+export interface OverviewCycle {
+  id: number;
+  size: number;
+  typeOnlyDependent: boolean;
+  complete: boolean;
+  paths: string[];
+}
+
+export interface DependencyOverview {
+  snapshot: Snapshot;
+  complete: boolean;
+  limits: { nodes: number; edges: number };
+  totals: {
+    nodes: number;
+    edges: number;
+    filesWithoutEdges: number;
+    references: { resolved: number; unresolved: number; external: number };
+    cycles: number | null;
+  };
+  nodes: OverviewNode[];
+  edges: OverviewEdge[];
+  cyclesComputed: boolean;
+  cycles: OverviewCycle[];
+  topFiles: { path: string; incoming: number; outgoing: number }[];
 }

@@ -3,6 +3,7 @@ import { Router } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { SYMBOL_KINDS } from '../analysis/types.js';
+import { buildArchitectureSummary, loadArchitectureSummary } from '../services/architecture-queries.js';
 import { withReadSnapshot } from '../database/read-snapshot.js';
 import { asyncHandler, HttpError, parseRequest } from '../http/errors.js';
 import { getRequestUser, requireUser } from '../http/identity.js';
@@ -179,6 +180,18 @@ export function createExplorerRouter({
                 loadFileDependencies(client, context, path)
             );
             response.json({ snapshot, ...buildFileDependencies(raw) });
+        })
+    );
+
+    router.get(
+        '/repositories/:repositoryId/architecture',
+        asyncHandler(async (request, response) => {
+            const user = getRequestUser(response);
+            const { snapshot, raw } = await withDependencyGraph(request.params.repositoryId, user.id, async (client, context) => ({
+                context,
+                summary: await loadArchitectureSummary(client, context),
+            }));
+            response.json({ snapshot, ...buildArchitectureSummary(raw.summary, raw.context) });
         })
     );
 

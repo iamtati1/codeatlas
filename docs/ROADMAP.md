@@ -10,13 +10,14 @@ The work delivered as **Milestone 3: Persistent Code Intelligence** (Phases 1–
 - [x] Phase 3 — Dependency visualization: file neighborhoods, repository graph, cycles (`docs/DEPENDENCIES.md`)
 - [x] Phase 4 — Architecture overview (`docs/ARCHITECTURE_OVERVIEW.md`)
 
-## In progress: Milestone 4 — Local-first repository Q&A (`docs/ASSISTANT.md`)
+## Delivered: Milestone 4 — Local-first repository Q&A (`docs/ASSISTANT.md`)
 - [x] Local-first defaults: localhost binding, validated configuration, AI disabled unless configured
 - [x] Optional GitHub token and bounded rate-limit handling
 - [x] Hybrid lexical and structural retrieval with symbol-aware spans
 - [x] Snapshot-bound conversations and citations (migration 005), staleness, run retention
 - [x] Provider interface, fake provider, streaming API and Assistant tab
-- [ ] A real AI provider adapter (not selected)
+
+Not part of Milestone 4: a real AI provider adapter. No provider has been selected, so AI answers stay disabled until one is added (see `docs/ASSISTANT.md`).
 
 ## M1 — Foundation
 - [x] Workspace scaffold and dark dashboard shell

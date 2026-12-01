@@ -28,7 +28,7 @@ Current limitations:
 - Analysis: tree-sitter (`web-tree-sitter`) grammars for JavaScript and TypeScript, run statically; repository code is never executed
 - Database: PostgreSQL (SQL-first migrations)
 - Tests: Vitest, Testing Library (jsdom), PostgreSQL integration suites in CI
-- Later milestones: GitHub OAuth/App integration, retrieval-augmented generation
+- Later milestones: GitHub OAuth/App integration, a real AI provider for answer generation
 
 ## Requirements
 - Node.js 24+

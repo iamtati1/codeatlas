@@ -102,7 +102,7 @@ A second signal takes the forced path immediately.
 
 ## Running it locally
 
-1. Apply `db/migrations/004_ingestion_jobs.sql` to your development database, after 001–003.
+1. Apply every migration in `db/migrations/` in order (001–005) to your development database; on an existing database, apply only the ones not yet applied. Ingestion needs 004; the repository assistant routes need 005.
 2. Set the three development identity variables in `.env`.
 3. Run `npm run dev`.
 

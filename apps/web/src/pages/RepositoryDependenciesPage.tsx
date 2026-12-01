@@ -3,13 +3,14 @@ import { useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { FileDependenciesView } from '../components/dependencies/FileDependenciesView';
 import { dependencyLinks } from '../components/dependencies/links';
+import { RepositoryDependencyOverview } from '../components/dependencies/RepositoryDependencyOverview';
 import { ExplorerLayout } from '../components/explorer/ExplorerLayout';
 import { SnapshotNotice, useSnapshotTracker } from '../components/explorer/SnapshotNotice';
 
 /**
  * `/repositories/:id/dependencies?file=<path>&types=hide`
  *
- * Without `file`: a prompt to choose a file.
+ * Without `file`: repository-wide totals, cycles and most-connected files.
  * With `file`: that file's importers, imports, references and cycle.
  */
 export function RepositoryDependenciesPage() {
@@ -71,7 +72,7 @@ export function RepositoryDependenciesPage() {
               onSnapshot={tracker.observe}
             />
           ) : (
-            <p className="explorer-hint">Open a file from the Code tab, or add <code>?file=</code> to this URL, to see its dependencies.</p>
+            <RepositoryDependencyOverview repositoryId={repositoryId} hideTypeOnly={hideTypeOnly} links={links} onSnapshot={tracker.observe} />
           )}
         </div>
       )}

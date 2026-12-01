@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
-import type { FileDependencies, NeighborEdge } from '../api/types';
+import type { DependencyOverview, FileDependencies, NeighborEdge } from '../api/types';
 import { makeRepository, mockFetch, type MockRequest, type MockResponse } from '../test/fetch';
 import { RepositoryDependenciesPage } from './RepositoryDependenciesPage';
 
@@ -63,6 +63,29 @@ function fileDependencies(overrides: Partial<FileDependencies> = {}): FileDepend
   };
 }
 
+function overview(overrides: Partial<DependencyOverview> = {}): DependencyOverview {
+  return {
+    snapshot: SNAPSHOT,
+    complete: true,
+    limits: { nodes: 500, edges: 2000 },
+    totals: { nodes: 3, edges: 3, filesWithoutEdges: 2, references: { resolved: 3, unresolved: 1, external: 4 }, cycles: 1 },
+    nodes: [
+      { path: 'src/a.ts', status: 'analyzed', language: 'typescript', incoming: 1, outgoing: 1, cycleId: 1 },
+      { path: 'src/b.ts', status: 'analyzed', language: 'typescript', incoming: 1, outgoing: 2, cycleId: 1 },
+      { path: 'src/c.ts', status: 'analyzed', language: 'typescript', incoming: 1, outgoing: 0, cycleId: null },
+    ],
+    edges: [
+      { source: 'src/a.ts', target: 'src/b.ts', typeOnly: false, referenceCount: 1, referenceKinds: ['import'], cycleId: 1 },
+      { source: 'src/b.ts', target: 'src/a.ts', typeOnly: false, referenceCount: 1, referenceKinds: ['import'], cycleId: 1 },
+      { source: 'src/b.ts', target: 'src/c.ts', typeOnly: true, referenceCount: 1, referenceKinds: ['import'], cycleId: null },
+    ],
+    cyclesComputed: true,
+    cycles: [{ id: 1, size: 2, typeOnlyDependent: false, complete: true, paths: ['src/a.ts', 'src/b.ts'] }],
+    topFiles: [],
+    ...overrides,
+  };
+}
+
 /** The repository plus the dependency endpoints, with per-test overrides. */
 function dependenciesApi(handler: (request: MockRequest, url: URL) => MockResponse | undefined) {
   const requests: string[] = [];
@@ -113,6 +136,7 @@ describe('RepositoryDependenciesPage — one file', () => {
         const path = url.searchParams.get('path')!;
         return { status: 200, body: fileDependencies({ file: { path, status: 'analyzed', language: 'typescript' } }) };
       }
+      if (url.pathname.endsWith('/dependencies')) return { status: 200, body: overview() };
       return undefined;
     });
     renderAt('?file=src/a.ts');
@@ -131,6 +155,7 @@ describe('RepositoryDependenciesPage — one file', () => {
 
     await userEvent.click(screen.getByRole('link', { name: /All dependencies/ }));
     expect(location()).toBe(`${BASE}/dependencies`);
+    expect(await screen.findByText('Most connected files')).toBeTruthy();
     expect(requests.filter((path) => path.includes('/dependencies/file'))).toHaveLength(3);
   });
 
@@ -187,5 +212,81 @@ describe('RepositoryDependenciesPage — one file', () => {
     dependenciesApi(() => ({ status: 404, body: { error: { code: 'file_not_found', message: 'File not found.' } } }));
     renderAt('?file=src/gone.ts');
     expect(await screen.findByText('File not found')).toBeTruthy();
+  });
+});
+
+describe('RepositoryDependenciesPage — repository', () => {
+  it('shows totals, cycles and most-connected files', async () => {
+    dependenciesApi((_request, url) => (url.pathname.endsWith('/dependencies') ? { status: 200, body: overview() } : undefined));
+    renderAt();
+
+    expect(await screen.findByText('Files with dependencies')).toBeTruthy();
+    expect(screen.getByText('4 external · 1 unresolved')).toBeTruthy();
+
+    const cycles = screen.getByRole('region', { name: /^Cycles/ });
+    expect(within(cycles).getByText(/2 files, starting with/)).toBeTruthy();
+    expect(within(cycles).getByRole('link', { name: 'src/b.ts' }).getAttribute('href')).toBe(`${BASE}/dependencies?file=src%2Fb.ts`);
+
+    const connected = screen.getByRole('region', { name: 'Most connected files' });
+    expect(within(connected).getAllByRole('link').map((link) => link.textContent)).toEqual(['src/b.ts', 'src/a.ts', 'src/c.ts']);
+  });
+
+  it('offers the most-connected files instead of a graph when the repository is too large', async () => {
+    dependenciesApi((_request, url) =>
+      url.pathname.endsWith('/dependencies')
+        ? {
+            status: 200,
+            body: overview({
+              complete: false,
+              nodes: [],
+              edges: [],
+              totals: { nodes: 3000, edges: 9000, filesWithoutEdges: 10, references: { resolved: 9000, unresolved: 0, external: 0 }, cycles: null },
+              cyclesComputed: false,
+              cycles: [],
+              topFiles: [{ path: 'src/hub.ts', incoming: 1200, outgoing: 3 }],
+            }),
+          }
+        : undefined
+    );
+    renderAt();
+
+    expect(await screen.findByText(/more than the 500 files and 2000 imports/)).toBeTruthy();
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.getByText(/Not computed: this repository has too many dependencies/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'src/hub.ts' }).getAttribute('href')).toBe(`${BASE}/dependencies?file=src%2Fhub.ts`);
+  });
+
+  it('says when there are no internal dependencies', async () => {
+    dependenciesApi(() => ({
+      status: 200,
+      body: overview({ nodes: [], edges: [], cycles: [], totals: { nodes: 0, edges: 0, filesWithoutEdges: 4, references: { resolved: 0, unresolved: 0, external: 2 }, cycles: 0 } }),
+    }));
+    renderAt();
+    expect(await screen.findByText('No internal dependencies')).toBeTruthy();
+  });
+
+  it('points to the overview when the repository has not been analyzed', async () => {
+    dependenciesApi(() => ({ status: 404, body: { error: { code: 'not_analyzed', message: 'Not analyzed.', details: { latestRunStatus: null } } } }));
+    renderAt();
+    expect(await screen.findByText('Not analyzed yet')).toBeTruthy();
+  });
+
+  it('offers a refresh when a later response comes from a newer analysis', async () => {
+    let calls = 0;
+    dependenciesApi((_request, url) => {
+      calls += 1;
+      const runId = calls === 1 ? 'run-1' : 'run-2';
+      if (url.pathname.endsWith('/dependencies')) return { status: 200, body: overview({ snapshot: { ...SNAPSHOT, runId } }) };
+      return { status: 200, body: fileDependencies({ snapshot: { ...SNAPSHOT, runId } }) };
+    });
+    renderAt();
+
+    await screen.findByText('Most connected files');
+    await userEvent.click(within(screen.getByRole('region', { name: 'Most connected files' })).getByRole('link', { name: 'src/a.ts' }));
+    expect(await screen.findByText('A newer analysis of this repository is available.')).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: /refresh/i }));
+    await screen.findByRole('heading', { name: 'src/a.ts' });
+    await waitFor(() => expect(screen.queryByText('A newer analysis of this repository is available.')).toBeNull());
   });
 });

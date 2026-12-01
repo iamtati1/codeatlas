@@ -1,0 +1,132 @@
+/**
+ * Server configuration, validated once at startup.
+ *
+ * Local-first defaults:
+ * - The API binds to 127.0.0.1. Listening on any other interface requires
+ *   CODEATLAS_ALLOW_NETWORK=true as well as API_HOST.
+ * - AI features are off unless CODEATLAS_AI_PROVIDER names an available
+ *   provider adapter. This build ships none, so any value is rejected.
+ *
+ * Error messages name the offending variable but never echo a secret value.
+ */
+
+export interface AiConfig {
+    /** Provider adapter name, or null when AI is disabled. */
+    provider: string | null;
+    /** Upper bound for one answer, including streaming. */
+    timeoutMs: number;
+}
+
+export interface ServerConfig {
+    port: number;
+    host: string;
+    allowNetwork: boolean;
+    databaseUrl: string;
+    shutdownTimeoutMs: number;
+    /** Server-side GitHub token for higher rate limits; never sent to clients. */
+    githubToken: string | null;
+    ai: AiConfig;
+}
+
+export class ConfigError extends Error {
+    constructor(readonly problems: string[]) {
+        super(`Invalid configuration:\n- ${problems.join('\n- ')}`);
+        this.name = 'ConfigError';
+    }
+}
+
+export const DEFAULT_HOST = '127.0.0.1';
+export const DEFAULT_AI_TIMEOUT_MS = 60_000;
+
+/** Names of provider adapters compiled into this build. None yet. */
+export const AVAILABLE_AI_PROVIDERS: readonly string[] = [];
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+
+export function isLoopbackHost(host: string): boolean {
+    return LOOPBACK_HOSTS.has(host) || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+function integer(
+    problems: string[],
+    name: string,
+    raw: string | undefined,
+    fallback: number,
+    { min, max }: { min: number; max: number }
+): number {
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const value = Number(raw.trim());
+    if (!Number.isInteger(value) || value < min || value > max) {
+        problems.push(`${name} must be an integer from ${min} to ${max}.`);
+        return fallback;
+    }
+    return value;
+}
+
+function flag(problems: string[], name: string, raw: string | undefined): boolean {
+    const value = raw?.trim().toLowerCase();
+    if (value === undefined || value === '' || value === 'false') return false;
+    if (value === 'true') return true;
+    problems.push(`${name} must be "true" or "false".`);
+    return false;
+}
+
+export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
+    const problems: string[] = [];
+
+    const port = integer(problems, 'API_PORT', env.API_PORT, 4000, { min: 0, max: 65_535 });
+    const shutdownTimeoutMs = integer(problems, 'SHUTDOWN_TIMEOUT_MS', env.SHUTDOWN_TIMEOUT_MS, 60_000, {
+        min: 1,
+        max: 3_600_000,
+    });
+
+    const allowNetwork = flag(problems, 'CODEATLAS_ALLOW_NETWORK', env.CODEATLAS_ALLOW_NETWORK);
+    const host = env.API_HOST?.trim() || DEFAULT_HOST;
+    if (!isLoopbackHost(host) && !allowNetwork) {
+        problems.push(
+            `API_HOST=${host} is not a loopback address. CodeAtlas is local-first; set CODEATLAS_ALLOW_NETWORK=true to listen on other interfaces deliberately.`
+        );
+    }
+
+    const databaseUrl = env.DATABASE_URL?.trim() ?? '';
+    if (!databaseUrl) problems.push('DATABASE_URL is required.');
+
+    let githubToken: string | null = null;
+    const rawToken = env.GITHUB_TOKEN?.trim();
+    if (rawToken) {
+        // Validate the shape only; the value itself is never echoed.
+        if (!/^[A-Za-z0-9_]{20,255}$/.test(rawToken)) {
+            problems.push('GITHUB_TOKEN is set but is not a valid GitHub token format.');
+        } else {
+            githubToken = rawToken;
+        }
+    }
+
+    const providerName = env.CODEATLAS_AI_PROVIDER?.trim() || null;
+    if (providerName && !AVAILABLE_AI_PROVIDERS.includes(providerName)) {
+        problems.push(
+            `CODEATLAS_AI_PROVIDER="${providerName}" is not an available provider. ` +
+                (AVAILABLE_AI_PROVIDERS.length === 0
+                    ? 'This build includes no AI provider adapters; leave it unset to keep AI disabled.'
+                    : `Available: ${AVAILABLE_AI_PROVIDERS.join(', ')}.`)
+        );
+    }
+    const aiTimeoutMs = integer(problems, 'CODEATLAS_AI_TIMEOUT_MS', env.CODEATLAS_AI_TIMEOUT_MS, DEFAULT_AI_TIMEOUT_MS, {
+        min: 1_000,
+        max: 600_000,
+    });
+
+    if (problems.length > 0) {
+        throw new ConfigError(problems);
+    }
+
+    return {
+        port,
+        host,
+        allowNetwork,
+        databaseUrl,
+        shutdownTimeoutMs,
+        githubToken,
+        ai: { provider: providerName, timeoutMs: aiTimeoutMs },
+    };
+}

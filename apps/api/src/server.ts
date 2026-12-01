@@ -5,21 +5,24 @@ dotenv.config({ path: '../../.env' });
 
 import { Pool } from 'pg';
 import { createApp } from './app.js';
+import { ConfigError, loadServerConfig, type ServerConfig } from './config.js';
 import { loadDevelopmentIdentity } from './http/identity.js';
+import { listen } from './http/listen.js';
 import { recoverInterruptedJobs } from './services/ingestion-jobs.js';
 import { createIngestionRunner } from './services/ingestion-runner.js';
 import { createShutdownHandler } from './shutdown.js';
 
-const port = Number(process.env.API_PORT ?? 4000);
-const databaseUrl = process.env.DATABASE_URL;
-const shutdownTimeoutMs = Number(process.env.SHUTDOWN_TIMEOUT_MS ?? 60_000);
-
-if (!databaseUrl) {
-  throw new Error('DATABASE_URL is required.');
+let config: ServerConfig;
+try {
+  config = loadServerConfig(process.env);
+} catch (error) {
+  // ConfigError messages name variables but never include secret values.
+  console.error(error instanceof ConfigError ? error.message : 'Invalid configuration.');
+  process.exit(1);
 }
 
 const pool = new Pool({
-  connectionString: databaseUrl,
+  connectionString: config.databaseUrl,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -54,13 +57,21 @@ const app = createApp({
   pool,
   identity: identity.enabled ? identity.identity : null,
   onIngestionQueued: () => runner.wake(),
+  // No provider adapter exists in this build, so AI stays disabled
+  // (config.ai.provider can only be null; see config.ts).
+  ai: null,
 });
 
 runner.start();
 
-const server = app.listen(port, () => {
-  console.log(`CodeAtlas API listening on http://localhost:${port}`);
-});
+const server = await listen(app, { host: config.host, port: config.port });
+const bound = server.address();
+const boundHost = typeof bound === 'object' && bound ? bound.address : config.host;
+console.log(`CodeAtlas API listening on http://${boundHost.includes(':') ? `[${boundHost}]` : boundHost}:${config.port}`);
+if (config.allowNetwork) {
+  console.warn('CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines. The development identity is not authentication.');
+}
+console.log(config.ai.provider ? `AI provider: ${config.ai.provider}.` : 'AI features are disabled (no provider configured).');
 
 const shutdown = createShutdownHandler({
   closeServer: () =>
@@ -70,7 +81,7 @@ const shutdown = createShutdownHandler({
   runner,
   closePool: () => pool.end(),
   exit: (code) => process.exit(code),
-  timeoutMs: shutdownTimeoutMs,
+  timeoutMs: config.shutdownTimeoutMs,
 });
 
 process.on('SIGINT', (signal) => void shutdown(signal));

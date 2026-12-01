@@ -1,0 +1,120 @@
+import express from 'express';
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Server } from 'node:http';
+import { ConfigError, DEFAULT_HOST, isLoopbackHost, loadServerConfig } from './config.js';
+import { AI_DISABLED_MESSAGE, createAiStatusRouter, requireAi } from './http/ai.js';
+import { createErrorHandler } from './http/errors.js';
+import { listen } from './http/listen.js';
+import type { AiRuntime } from './services/ai/provider.js';
+
+const BASE = { DATABASE_URL: 'postgresql://localhost/example' };
+const problemsOf = (env: NodeJS.ProcessEnv) => {
+    try {
+        loadServerConfig(env);
+        return [];
+    } catch (error) {
+        expect(error).toBeInstanceOf(ConfigError);
+        return (error as ConfigError).problems;
+    }
+};
+
+describe('loadServerConfig', () => {
+    it('defaults to localhost binding, no GitHub token, and AI disabled', () => {
+        const config = loadServerConfig(BASE);
+        expect(config).toMatchObject({
+            host: DEFAULT_HOST,
+            port: 4000,
+            allowNetwork: false,
+            githubToken: null,
+            ai: { provider: null, timeoutMs: 60_000 },
+        });
+        expect(DEFAULT_HOST).toBe('127.0.0.1');
+    });
+
+    it('accepts other loopback hosts without the network flag', () => {
+        for (const host of ['127.0.0.1', '127.0.0.2', '::1', 'localhost']) {
+            expect(loadServerConfig({ ...BASE, API_HOST: host }).host).toBe(host);
+            expect(isLoopbackHost(host)).toBe(true);
+        }
+    });
+
+    it('refuses a non-loopback host unless network access is explicitly enabled', () => {
+        for (const host of ['0.0.0.0', '::', '192.168.1.20']) {
+            expect(problemsOf({ ...BASE, API_HOST: host })[0]).toMatch(/CODEATLAS_ALLOW_NETWORK=true/);
+        }
+        expect(loadServerConfig({ ...BASE, API_HOST: '0.0.0.0', CODEATLAS_ALLOW_NETWORK: 'true' })).toMatchObject({
+            host: '0.0.0.0',
+            allowNetwork: true,
+        });
+        // The flag alone does not change the host.
+        expect(loadServerConfig({ ...BASE, CODEATLAS_ALLOW_NETWORK: 'true' }).host).toBe('127.0.0.1');
+    });
+
+    it('validates numbers, flags and the database URL, reporting every problem', () => {
+        const problems = problemsOf({ API_PORT: '70000', SHUTDOWN_TIMEOUT_MS: 'soon', CODEATLAS_ALLOW_NETWORK: 'yes' });
+        expect(problems).toHaveLength(4);
+        expect(problems.join('\n')).toMatch(/API_PORT/);
+        expect(problems.join('\n')).toMatch(/SHUTDOWN_TIMEOUT_MS/);
+        expect(problems.join('\n')).toMatch(/CODEATLAS_ALLOW_NETWORK/);
+        expect(problems.join('\n')).toMatch(/DATABASE_URL is required/);
+    });
+
+    it('reads a GitHub token without ever echoing an invalid one', () => {
+        const valid = `ghp_${'a'.repeat(36)}`;
+        expect(loadServerConfig({ ...BASE, GITHUB_TOKEN: ` ${valid} ` }).githubToken).toBe(valid);
+
+        const secret = 'not a token: s3cr3t-value';
+        const problems = problemsOf({ ...BASE, GITHUB_TOKEN: secret });
+        expect(problems).toEqual(['GITHUB_TOKEN is set but is not a valid GitHub token format.']);
+        expect(JSON.stringify(problems)).not.toContain('s3cr3t');
+    });
+
+    it('keeps AI disabled: no provider adapter exists, so any provider name is rejected', () => {
+        expect(loadServerConfig({ ...BASE, CODEATLAS_AI_PROVIDER: '' }).ai.provider).toBeNull();
+        expect(problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: 'fake' })[0]).toMatch(/includes no AI provider adapters/);
+        expect(problemsOf({ ...BASE, CODEATLAS_AI_TIMEOUT_MS: '10' })[0]).toMatch(/CODEATLAS_AI_TIMEOUT_MS/);
+    });
+});
+
+describe('listen', () => {
+    let server: Server | undefined;
+    afterEach(async () => {
+        await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+        server = undefined;
+    });
+
+    it('binds only to the configured loopback address by default', async () => {
+        const config = loadServerConfig({ ...BASE, API_PORT: '0' });
+        server = await listen(express(), { host: config.host, port: config.port });
+        const address = server.address();
+        expect(typeof address === 'object' && address?.address).toBe('127.0.0.1');
+    });
+});
+
+describe('AI availability', () => {
+    const appWith = (ai: AiRuntime | null) => {
+        const app = express();
+        app.use('/api/v1', createAiStatusRouter(ai));
+        app.post('/api/v1/needs-ai', requireAi(ai), (_request, response) => response.json({ ok: true }));
+        app.use(createErrorHandler({ error: () => undefined }));
+        return app;
+    };
+
+    it('reports AI as disabled and rejects AI requests with 503 ai_disabled', async () => {
+        const app = appWith(null);
+        const status = await request(app).get('/api/v1/ai/status');
+        expect(status.body).toEqual({ enabled: false, provider: null, reason: 'not_configured', message: AI_DISABLED_MESSAGE });
+
+        const rejected = await request(app).post('/api/v1/needs-ai');
+        expect(rejected.status).toBe(503);
+        expect(rejected.body.error).toEqual({ code: 'ai_disabled', message: AI_DISABLED_MESSAGE });
+    });
+
+    it('reports the provider name only, when one is configured', async () => {
+        const provider = { name: 'test-provider', stream: async function* () {} };
+        const app = appWith({ provider, timeoutMs: 1_000 });
+        expect((await request(app).get('/api/v1/ai/status')).body).toEqual({ enabled: true, provider: 'test-provider', reason: null });
+        expect((await request(app).post('/api/v1/needs-ai')).status).toBe(200);
+    });
+});

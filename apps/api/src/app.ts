@@ -3,9 +3,11 @@ import cors from 'cors';
 import express from 'express';
 import type { Pool } from 'pg';
 import { apiNotFoundHandler, createErrorHandler } from './http/errors.js';
+import { createAiStatusRouter } from './http/ai.js';
 import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
 import { createExplorerRouter } from './routes/explorer.js';
 import { createRepositoryRouter } from './routes/repositories.js';
+import type { AiRuntime } from './services/ai/provider.js';
 
 interface AppOptions {
     pool: Pool;
@@ -19,9 +21,11 @@ interface AppOptions {
     log?: Pick<Console, 'error'>;
     /** Per-statement timeout for dependency graph reads (tests lower it). */
     graphStatementTimeoutMs?: number;
+    /** AI answers; null (the default) keeps every AI feature disabled. */
+    ai?: AiRuntime | null;
 }
 
-export function createApp({ pool, identity = null, onIngestionQueued, log = console, graphStatementTimeoutMs }: AppOptions) {
+export function createApp({ pool, identity = null, onIngestionQueued, log = console, graphStatementTimeoutMs, ai = null }: AppOptions) {
     const app = express();
     const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
 
@@ -67,6 +71,8 @@ export function createApp({ pool, identity = null, onIngestionQueued, log = cons
             message: 'Foundation scaffold is running.',
         });
     });
+
+    app.use('/api/v1', createAiStatusRouter(ai));
 
     app.use(
         '/api/v1',

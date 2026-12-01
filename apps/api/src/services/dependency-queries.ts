@@ -258,3 +258,163 @@ export function buildFileDependencies(raw: FileDependenciesRaw) {
         limits: { neighbors: DEPENDENCY_LIMITS.neighbors, unresolved: DEPENDENCY_LIMITS.unresolved, external: DEPENDENCY_LIMITS.external },
     };
 }
+
+// ---- repository view ----------------------------------------------------------
+
+export interface OverviewRaw {
+    totals: {
+        nodes: number;
+        edges: number;
+        files: number;
+        references: { resolved: number; unresolved: number; external: number };
+    };
+    /** Present only when the graph fits within the overview limits. */
+    graph: {
+        nodes: DependencyNode[];
+        edges: (GraphEdge & { referenceCount: number; referenceKinds: string[] })[];
+    } | null;
+    topFiles: { path: string; incoming: number; outgoing: number }[];
+    cycleEdges: GraphEdge[] | null;
+}
+
+export async function loadDependencyOverview(db: PoolClient, context: ExplorerContext): Promise<OverviewRaw> {
+    const runId = context.snapshot.runId;
+
+    const counts = await db.query(
+        `
+        WITH edges AS (SELECT e.source_file_id, e.target_file_id FROM dependency_edges e WHERE ${RUN_EDGES})
+        SELECT
+            (SELECT count(*)::int FROM edges) AS edges,
+            (SELECT count(*)::int FROM (SELECT source_file_id FROM edges UNION SELECT target_file_id FROM edges) n) AS nodes,
+            (SELECT count(*)::int FROM repository_files WHERE repository_id = $2) AS files
+        `,
+        [runId, context.repositoryId]
+    );
+    const { edges: edgeCount, nodes: nodeCount, files } = counts.rows[0];
+
+    const references = await db.query(
+        `
+        SELECT resolution::text, count(*)::int AS count
+        FROM module_references
+        WHERE analysis_run_id = $1 AND resolution IS NOT NULL
+        GROUP BY resolution
+        `,
+        [runId]
+    );
+    const referenceTotals = { resolved: 0, unresolved: 0, external: 0 };
+    for (const row of references.rows) referenceTotals[row.resolution as keyof typeof referenceTotals] = row.count;
+
+    const fits = edgeCount <= DEPENDENCY_LIMITS.overviewEdges && nodeCount <= DEPENDENCY_LIMITS.overviewNodes;
+    let graph: OverviewRaw['graph'] = null;
+    let topFiles: OverviewRaw['topFiles'] = [];
+
+    if (fits) {
+        const nodes = await db.query(
+            `
+            SELECT ${FILE_STATE_COLUMNS}
+            FROM repository_files rf
+            WHERE rf.id IN (
+                SELECT e.source_file_id FROM dependency_edges e WHERE ${RUN_EDGES}
+                UNION
+                SELECT e.target_file_id FROM dependency_edges e WHERE ${RUN_EDGES}
+            )
+            ORDER BY rf.path COLLATE "C"
+            `,
+            [runId]
+        );
+
+        const edges = await db.query(
+            `
+            SELECT source.path AS source, target.path AS target, e.metadata
+            FROM dependency_edges e
+            JOIN repository_files source ON source.id = e.source_file_id
+            JOIN repository_files target ON target.id = e.target_file_id
+            WHERE ${RUN_EDGES}
+            ORDER BY source.path COLLATE "C", target.path COLLATE "C"
+            `,
+            [runId]
+        );
+
+        graph = {
+            nodes: nodes.rows.map(toNode),
+            edges: edges.rows.map((row) => {
+                const details = edgeDetails(row.metadata);
+                return {
+                    source: row.source,
+                    target: row.target,
+                    typeOnly: details.typeOnly,
+                    referenceCount: details.referenceCount,
+                    referenceKinds: details.referenceKinds,
+                };
+            }),
+        };
+    } else {
+        const top = await db.query(
+            `
+            WITH degrees AS (
+                SELECT e.source_file_id AS file_id, 0 AS incoming, 1 AS outgoing FROM dependency_edges e WHERE ${RUN_EDGES}
+                UNION ALL
+                SELECT e.target_file_id, 1, 0 FROM dependency_edges e WHERE ${RUN_EDGES}
+            )
+            SELECT rf.path, sum(d.incoming)::int AS incoming, sum(d.outgoing)::int AS outgoing
+            FROM degrees d JOIN repository_files rf ON rf.id = d.file_id
+            GROUP BY rf.path
+            ORDER BY sum(d.incoming) + sum(d.outgoing) DESC, rf.path COLLATE "C"
+            LIMIT $2
+            `,
+            [runId, DEPENDENCY_LIMITS.topFiles]
+        );
+        topFiles = top.rows;
+    }
+
+    return {
+        totals: { nodes: nodeCount, edges: edgeCount, files, references: referenceTotals },
+        graph,
+        topFiles,
+        // The full edge list doubles as the cycle input when the graph fits.
+        cycleEdges: graph ? graph.edges : await loadCycleEdges(db, runId, edgeCount),
+    };
+}
+
+export function buildDependencyOverview(raw: OverviewRaw) {
+    const analysis = raw.cycleEdges ? analyzeCycles(raw.cycleEdges) : null;
+    const cycleOf = (path: string) => (analysis ? analysis.cycleOf.get(path) ?? null : null);
+
+    const incoming = new Map<string, number>();
+    const outgoing = new Map<string, number>();
+    for (const edge of raw.graph?.edges ?? []) {
+        outgoing.set(edge.source, (outgoing.get(edge.source) ?? 0) + 1);
+        incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+    }
+
+    return {
+        complete: raw.graph !== null,
+        limits: { nodes: DEPENDENCY_LIMITS.overviewNodes, edges: DEPENDENCY_LIMITS.overviewEdges },
+        totals: {
+            nodes: raw.totals.nodes,
+            edges: raw.totals.edges,
+            filesWithoutEdges: Math.max(0, raw.totals.files - raw.totals.nodes),
+            references: raw.totals.references,
+            cycles: analysis ? analysis.cycles.length : null,
+        },
+        nodes: (raw.graph?.nodes ?? []).map((node) => ({
+            ...node,
+            incoming: incoming.get(node.path) ?? 0,
+            outgoing: outgoing.get(node.path) ?? 0,
+            cycleId: cycleOf(node.path),
+        })),
+        edges: (raw.graph?.edges ?? []).map((edge) => {
+            const source = cycleOf(edge.source);
+            return { ...edge, cycleId: source !== null && source === cycleOf(edge.target) ? source : null };
+        }),
+        cyclesComputed: analysis !== null,
+        cycles: (analysis?.cycles ?? []).slice(0, DEPENDENCY_LIMITS.cycles).map((cycle) => ({
+            id: cycle.id,
+            size: cycle.paths.length,
+            typeOnlyDependent: cycle.typeOnlyDependent,
+            complete: cycle.paths.length <= DEPENDENCY_LIMITS.cyclePaths,
+            paths: cycle.paths.slice(0, DEPENDENCY_LIMITS.cyclePaths),
+        })),
+        topFiles: raw.topFiles,
+    };
+}

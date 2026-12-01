@@ -8,7 +8,9 @@ import { asyncHandler, HttpError, parseRequest } from '../http/errors.js';
 import { getRequestUser, requireUser } from '../http/identity.js';
 import { idOrNotFound } from '../http/params.js';
 import {
+    buildDependencyOverview,
     buildFileDependencies,
+    loadDependencyOverview,
     loadFileDependencies,
 } from '../services/dependency-queries.js';
 import { parseRepositoryPath } from '../services/explorer-paths.js';
@@ -158,6 +160,15 @@ export function createExplorerRouter({
             throw error;
         }
     }
+
+    router.get(
+        '/repositories/:repositoryId/dependencies',
+        asyncHandler(async (request, response) => {
+            const user = getRequestUser(response);
+            const { snapshot, raw } = await withDependencyGraph(request.params.repositoryId, user.id, loadDependencyOverview);
+            response.json({ snapshot, ...buildDependencyOverview(raw) });
+        })
+    );
 
     router.get(
         '/repositories/:repositoryId/dependencies/file',

@@ -211,8 +211,57 @@ describe.skipIf(!TEST_DATABASE_URL)('dependency graph API (PostgreSQL)', () => {
         });
     });
 
+    describe('repository view', () => {
+        it('returns the whole graph with degrees, cycles and totals when it fits', async () => {
+            const response = await request(owner).get(api(fixture.repositoryId, '/dependencies'));
+            expect(response.status).toBe(200);
+            const body = response.body;
+
+            expect(body.complete).toBe(true);
+            expect(body.cyclesComputed).toBe(true);
+            expect(body.topFiles).toEqual([]);
+            expect(body.totals).toEqual({
+                nodes: 10,
+                edges: 9, // a->{b,types,package.json,legacy}, b->{a,c}, t1<->t2, x->y
+                filesWithoutEdges: 1, // README.md
+                references: { resolved: 11, unresolved: 1, external: 2 },
+                cycles: 2,
+            });
+            expect(body.cycles).toEqual([
+                { id: 1, size: 2, typeOnlyDependent: false, complete: true, paths: ['src/a.ts', 'src/b.ts'] },
+                { id: 2, size: 2, typeOnlyDependent: true, complete: true, paths: ['src/t1.ts', 'src/t2.ts'] },
+            ]);
+
+            const node = (path: string) => body.nodes.find((entry: { path: string }) => entry.path === path);
+            expect(body.nodes.map((entry: { path: string }) => entry.path)).toEqual([
+                'island/x.ts', 'island/y.ts', 'package.json', 'src/a.ts', 'src/b.ts',
+                'src/c.ts', 'src/legacy.ts', 'src/t1.ts', 'src/t2.ts', 'src/types.ts',
+            ]);
+            expect(node('src/a.ts')).toMatchObject({ incoming: 1, outgoing: 4, cycleId: 1, status: 'analyzed' });
+            expect(node('island/x.ts')).toMatchObject({ incoming: 0, outgoing: 1, cycleId: null });
+
+            const edge = (source: string, target: string) =>
+                body.edges.find((entry: { source: string; target: string }) => entry.source === source && entry.target === target);
+            expect(edge('src/a.ts', 'src/b.ts')).toMatchObject({ cycleId: 1, typeOnly: false });
+            expect(edge('src/a.ts', 'src/types.ts')).toMatchObject({ cycleId: null, typeOnly: true });
+            expect(edge('src/b.ts', 'src/c.ts')).toMatchObject({ referenceCount: 2, cycleId: null });
+        });
+
+        it('returns an empty graph for a repository without internal imports', async () => {
+            const repo = await ingestFixture({ 'only.ts': "import fs from 'node:fs';\nexport const x = fs;\n" });
+            const response = await request(owner).get(api(repo.repositoryId, '/dependencies'));
+            expect(response.body).toMatchObject({
+                complete: true,
+                nodes: [],
+                edges: [],
+                cycles: [],
+                totals: { nodes: 0, edges: 0, filesWithoutEdges: 1, cycles: 0, references: { external: 1 } },
+            });
+        });
+    });
+
     describe('limits', () => {
-        it('caps neighbors at 200 per direction', async () => {
+        it('stops returning the full graph above 500 nodes and caps neighbors at 200', async () => {
             const files: Record<string, string> = {};
             const lines: string[] = [];
             for (let index = 0; index < 501; index++) {
@@ -222,6 +271,13 @@ describe.skipIf(!TEST_DATABASE_URL)('dependency graph API (PostgreSQL)', () => {
             }
             files['hub.ts'] = `${lines.join('\n')}\nexport const hub = 1;\n`;
             const repo = await ingestFixture(files);
+
+            const overview = await request(owner).get(api(repo.repositoryId, '/dependencies'));
+            expect(overview.body).toMatchObject({ complete: false, nodes: [], edges: [], cyclesComputed: true, cycles: [] });
+            expect(overview.body.totals).toMatchObject({ nodes: 502, edges: 501, cycles: 0 });
+            expect(overview.body.topFiles).toHaveLength(50);
+            expect(overview.body.topFiles[0]).toEqual({ path: 'hub.ts', incoming: 0, outgoing: 501 });
+            expect(overview.body.topFiles[1]).toEqual({ path: 'mods/m000.ts', incoming: 1, outgoing: 0 });
 
             const hub = await focus('hub.ts', repo.repositoryId);
             expect(hub.body.outgoing).toMatchObject({ total: 501, complete: false });
@@ -249,7 +305,7 @@ describe.skipIf(!TEST_DATABASE_URL)('dependency graph API (PostgreSQL)', () => {
             } as unknown as Pool;
 
             const response = await request(appAs(OWNER, { pool: slowPool, graphStatementTimeoutMs: 50 })).get(
-                api(fixture.repositoryId, '/dependencies/file?path=src/a.ts')
+                api(fixture.repositoryId, '/dependencies')
             );
             expect(response.status).toBe(503);
             expect(response.body.error.code).toBe('graph_timeout');
@@ -263,7 +319,7 @@ describe.skipIf(!TEST_DATABASE_URL)('dependency graph API (PostgreSQL)', () => {
                  VALUES ($1, 'newer', 'v', 'failed', now(), now(), 'boom')`,
                 [fixture.repositoryId]
             );
-            for (const suffix of ['/dependencies/file?path=src/a.ts']) {
+            for (const suffix of ['/dependencies', '/dependencies/file?path=src/a.ts']) {
                 const response = await request(owner).get(api(fixture.repositoryId, suffix));
                 expect(response.status, suffix).toBe(200);
                 expect(response.body.snapshot.runId).toBe(fixture.analysisRunId);
@@ -274,7 +330,7 @@ describe.skipIf(!TEST_DATABASE_URL)('dependency graph API (PostgreSQL)', () => {
                  VALUES ($1, 99998, 'codeatlas/never', 'main', 'public', 'https://github.com/codeatlas/never') RETURNING id`,
                 [ownerId]
             );
-            for (const suffix of ['/dependencies/file?path=a.ts']) {
+            for (const suffix of ['/dependencies', '/dependencies/file?path=a.ts']) {
                 const response = await request(owner).get(api(repository.rows[0].id, suffix));
                 expect(response.status, suffix).toBe(404);
                 expect(response.body.error).toMatchObject({ code: 'not_analyzed', details: { latestRunStatus: null } });
@@ -297,7 +353,7 @@ describe.skipIf(!TEST_DATABASE_URL)('dependency graph API (PostgreSQL)', () => {
 
         it("hides another user's repository and rejects malformed ids and anonymous requests", async () => {
             const stranger = appAs(STRANGER);
-            for (const suffix of ['/dependencies/file?path=src/a.ts']) {
+            for (const suffix of ['/dependencies', '/dependencies/file?path=src/a.ts']) {
                 const response = await request(stranger).get(api(fixture.repositoryId, suffix));
                 expect(response.status, suffix).toBe(404);
                 expect(response.body.error.code).toBe('repository_not_found');

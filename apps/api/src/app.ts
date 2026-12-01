@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import { apiNotFoundHandler, createErrorHandler } from './http/errors.js';
 import { createAiStatusRouter } from './http/ai.js';
 import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
+import { createAssistantRouter } from './routes/assistant.js';
 import { createExplorerRouter } from './routes/explorer.js';
 import { createRepositoryRouter } from './routes/repositories.js';
 import type { AiRuntime } from './services/ai/provider.js';
@@ -78,7 +79,8 @@ export function createApp({ pool, identity = null, onIngestionQueued, log = cons
         '/api/v1',
         createIdentityMiddleware(pool, identity),
         createRepositoryRouter({ pool, onIngestionQueued }),
-        createExplorerRouter({ pool, log, graphStatementTimeoutMs })
+        createExplorerRouter({ pool, log, graphStatementTimeoutMs }),
+        createAssistantRouter({ pool, ai, log })
     );
 
     app.use('/api', apiNotFoundHandler);

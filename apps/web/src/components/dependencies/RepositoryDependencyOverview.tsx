@@ -3,8 +3,10 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { api } from '../../api/client';
 import type { DependencyOverview, Snapshot } from '../../api/types';
+import { LAYERED } from '../../lib/layered-layout';
 import { ExplorerError } from '../explorer/ExplorerError';
 import { EmptyState, LoadingState } from '../states';
+import { LayeredGraph } from './LayeredGraph';
 import type { DependencyLinks } from './links';
 import { TruncatedTreeNotice } from './TruncatedTreeNotice';
 
@@ -12,9 +14,10 @@ type Load = { state: 'loading' } | { state: 'error'; error: unknown } | { state:
 
 const MOST_CONNECTED = 20;
 
-/** Repository-wide totals, cycles, and most-connected files. */
+/** Repository-wide totals, cycles, most-connected files, and (when small) the whole graph. */
 export function RepositoryDependencyOverview({
   repositoryId,
+  hideTypeOnly,
   links,
   onSnapshot,
 }: {
@@ -56,6 +59,8 @@ export function RepositoryDependencyOverview({
         .slice(0, MOST_CONNECTED)
     : data.topFiles.slice(0, MOST_CONNECTED);
 
+  const edges = hideTypeOnly ? data.edges.filter((edge) => !edge.typeOnly) : data.edges;
+  const drawable = data.complete && data.nodes.length > 0 && data.nodes.length <= LAYERED.maxNodes;
 
   return (
     <div className="dependency-overview">
@@ -99,6 +104,18 @@ export function RepositoryDependencyOverview({
                 and {data.limits.edges} imports that can be shown at once. Choose a file below to explore its dependencies.
               </p>
             </div>
+          ) : null}
+
+          {drawable ? (
+            <section className="dependency-section" aria-labelledby="deps-graph">
+              <h3 id="deps-graph">Graph</h3>
+              <p className="explorer-hint">Files import the files to their right. Select a file to focus on it.</p>
+              <LayeredGraph nodes={data.nodes} edges={edges} links={links} />
+            </section>
+          ) : data.complete ? (
+            <p className="explorer-hint">
+              The graph has more than {LAYERED.maxNodes} files, too many to draw clearly. Choose a file to see its neighbors.
+            </p>
           ) : null}
 
           <div className="dependency-columns">

@@ -216,12 +216,13 @@ describe('RepositoryDependenciesPage — one file', () => {
 });
 
 describe('RepositoryDependenciesPage — repository', () => {
-  it('shows totals, cycles and most-connected files', async () => {
+  it('shows totals, cycles, most-connected files and the layered graph', async () => {
     dependenciesApi((_request, url) => (url.pathname.endsWith('/dependencies') ? { status: 200, body: overview() } : undefined));
     renderAt();
 
     expect(await screen.findByText('Files with dependencies')).toBeTruthy();
     expect(screen.getByText('4 external · 1 unresolved')).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'Dependency graph of 3 files in 2 layers' })).toBeTruthy();
 
     const cycles = screen.getByRole('region', { name: /^Cycles/ });
     expect(within(cycles).getByText(/2 files, starting with/)).toBeTruthy();

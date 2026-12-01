@@ -16,7 +16,7 @@ import { ingestRepository, type IngestionProgressEvent } from './repository-inge
 export type IngestFunction = (
     pool: Pool,
     input: { ownerUserId: string; owner: string; repo: string },
-    options: { onProgress: (event: IngestionProgressEvent) => void }
+    options: { onProgress: (event: IngestionProgressEvent) => void; signal?: AbortSignal }
 ) => Promise<{ repositoryId: string; analysisRunId: string }>;
 
 export interface IngestionRunnerOptions {
@@ -84,7 +84,12 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
             wakeUp = done;
         });
 
+    // Aborted only when stop() times out, so GitHub retry waits cannot keep
+    // a job alive after shutdown has given up on it.
+    let jobAbort = new AbortController();
+
     async function runJob(job: IngestionJob): Promise<void> {
+        jobAbort = new AbortController();
         const recorder = new ProgressRecorder((state) => writeProgress(pool, job.id, state), {
             throttleMs: progressThrottleMs,
             log,
@@ -98,7 +103,7 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
             result = await ingest(
                 pool,
                 { ownerUserId: job.ownerUserId, owner: job.githubOwner, repo: job.githubRepo },
-                { onProgress: (event) => recorder.record(event) }
+                { onProgress: (event) => recorder.record(event), signal: jobAbort.signal }
             );
         } catch (error) {
             failure = error;
@@ -202,6 +207,7 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
             clearTimeout(timer);
 
             if (!finished) {
+                jobAbort.abort();
                 return { outcome: 'timed_out', activeJobId };
             }
 

@@ -56,6 +56,11 @@ export interface IngestRepositoryOptions {
      * does, the error is logged and ingestion continues.
      */
     onProgress?: (event: IngestionProgressEvent) => void;
+    /**
+     * Cancels outstanding GitHub requests and retry waits. The runner aborts
+     * it only when a shutdown cannot wait for the job to finish.
+     */
+    signal?: AbortSignal;
 }
 
 export interface IngestionAnalysisSummary {
@@ -145,7 +150,7 @@ export async function ingestRepository(
     const analyzer = options.analyzer ?? createSourceAnalyzer();
 
     try {
-        return await runIngestion(pool, input, analyzer, options.onProgress);
+        return await runIngestion(pool, input, analyzer, options.onProgress, options.signal);
     } finally {
         if (!options.analyzer) {
             analyzer.dispose();
@@ -157,7 +162,8 @@ async function runIngestion(
     pool: Pool,
     input: IngestRepositoryInput,
     analyzer: SourceAnalyzer,
-    onProgress: IngestRepositoryOptions['onProgress']
+    onProgress: IngestRepositoryOptions['onProgress'],
+    signal?: AbortSignal
 ): Promise<IngestRepositoryResult> {
     const reportProgress = (event: IngestionProgressEvent) => {
         try {
@@ -171,8 +177,8 @@ async function runIngestion(
 
     // Retrieve GitHub metadata and the repository tree.
     const [metadata, tree] = await Promise.all([
-        getPublicRepository(input.owner, input.repo),
-        getRepositoryFileTree(input.owner, input.repo),
+        getPublicRepository(input.owner, input.repo, { signal }),
+        getRepositoryFileTree(input.owner, input.repo, { signal }),
     ]);
 
     const visibility = getVisibility(metadata.visibility);
@@ -444,7 +450,8 @@ async function runIngestion(
             const buffer = await getGitHubBlobContent(
                 input.owner,
                 input.repo,
-                file.sha
+                file.sha,
+                { signal }
             );
 
             filesDownloaded++;

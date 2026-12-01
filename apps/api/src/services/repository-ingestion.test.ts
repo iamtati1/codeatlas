@@ -125,7 +125,8 @@ describe('ingestRepository', () => {
         expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith(
             'octocat',
             'hello-world',
-            'blob-sha-1'
+            'blob-sha-1',
+            { signal: undefined }
         );
 
         expect(queryMock).toHaveBeenCalledWith('COMMIT');
@@ -263,7 +264,8 @@ describe('ingestRepository', () => {
         expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith(
             'octocat',
             'hello-world',
-            'blob-sha-1'
+            'blob-sha-1',
+            { signal: undefined }
         );
 
         expect(queryMock).toHaveBeenCalledWith(
@@ -406,7 +408,7 @@ describe('ingestRepository', () => {
         expect(result.analysis.reusedPreviousAnalysis).toBe(false);
         expect(result.filesSkipped).toBe(0);
         expect(result.filesProcessed).toBe(1);
-        expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith('octocat', 'hello-world', 'blob-sha-1');
+        expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith('octocat', 'hello-world', 'blob-sha-1', { signal: undefined });
 
         // Neither chunks nor analysis are copied from the outdated run.
         expect(queryMock).not.toHaveBeenCalledWith(
@@ -580,7 +582,7 @@ describe('ingestRepository', () => {
                 expect(result.filesProcessed).toBe(1);
                 expect(result.filesSkipped).toBe(0);
                 expect(result.analysis).toMatchObject(counters);
-                expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith('octocat', 'hello-world', 'blob-sha-1');
+                expect(githubMocks.getGitHubBlobContent).toHaveBeenCalledWith('octocat', 'hello-world', 'blob-sha-1', { signal: undefined });
 
                 // The retried file is not also copied forward.
                 expect(queryMock).not.toHaveBeenCalledWith(

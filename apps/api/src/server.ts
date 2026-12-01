@@ -8,6 +8,7 @@ import { createApp } from './app.js';
 import { ConfigError, loadServerConfig, type ServerConfig } from './config.js';
 import { loadDevelopmentIdentity } from './http/identity.js';
 import { listen } from './http/listen.js';
+import { configureGitHub } from './services/github.js';
 import { recoverInterruptedJobs } from './services/ingestion-jobs.js';
 import { createIngestionRunner } from './services/ingestion-runner.js';
 import { createShutdownHandler } from './shutdown.js';
@@ -27,6 +28,8 @@ const pool = new Pool({
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
 });
+
+configureGitHub({ token: config.githubToken });
 
 const identity = loadDevelopmentIdentity(process.env);
 
@@ -71,6 +74,7 @@ console.log(`CodeAtlas API listening on http://${boundHost.includes(':') ? `[${b
 if (config.allowNetwork) {
   console.warn('CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines. The development identity is not authentication.');
 }
+console.log(config.githubToken ? 'GitHub requests are authenticated with GITHUB_TOKEN.' : 'GitHub requests are unauthenticated (60 per hour). Set GITHUB_TOKEN for higher limits.');
 console.log(config.ai.provider ? `AI provider: ${config.ai.provider}.` : 'AI features are disabled (no provider configured).');
 
 const shutdown = createShutdownHandler({

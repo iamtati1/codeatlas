@@ -10,7 +10,7 @@ The initial SQL migration defines these entities:
 - `symbols`: functions/classes/types discovered by parsers.
 - `dependency_edges`: directed relationships between files or symbols. Only file-level `imports` edges are written today.
 - `code_chunks`: the source text of each analyzed snapshot, in 100-line chunks with line ranges and a SHA-256 hash. The `embedding` column is reserved and not used yet.
-- `conversations` and `messages`: repository-scoped assistant conversations and cited responses. *Reserved for the AI assistant; not used yet.*
+- `conversations` and `messages`: repository-scoped assistant conversations. Used since migration 005 (see below).
 
 Migration 003 (`003_persistent_code_intelligence.sql`) adds persisted code intelligence:
 
@@ -21,13 +21,18 @@ Migration 003 (`003_persistent_code_intelligence.sql`) adds persisted code intel
 
 Migration 004 (`004_ingestion_jobs.sql`) adds `ingestion_jobs`: queued and running ingestions with their phase, progress, and outcome. At most one job per repository can be active at a time. See `docs/INGESTION.md`.
 
+Migration 005 (`005_assistant_conversations.sql`) makes conversations usable for the repository assistant:
+
+- `messages` gains `analysis_run_id` (the run an answer was generated from), `status` (`streaming`, `complete`, `insufficient_evidence`, `failed`, `cancelled`), `error_code` and `completed_at`; at most one answer streams per conversation.
+- `message_citations`: each validated citation with its run, file (set to NULL if the file is later removed), path, line range, exact cited text, and the SHA-256 of that text and of the file. Citations stay readable and verifiable without the run's chunks. See `docs/ASSISTANT.md`.
+
 Analysis data is scoped to a run, like `code_chunks`, so every successful run is a complete snapshot. The current snapshot is the repository's latest `succeeded` run. See `docs/CODE_INTELLIGENCE.md`.
 
 ## Source retention
 
 Repository source **is stored**. The text of every text file up to 1 MB is kept in `code_chunks`, and the explorer rebuilds it exactly. Binary files and files over 1 MB are not stored; only their metadata is.
 
-Each successful run stores a complete copy: chunks of unchanged files are copied into the new run. Analysis runs are not pruned yet, so storage grows with each reanalysis. When a later ingestion receives a complete GitHub tree without a file, that file's rows are deleted from every run, including older ones.
+Each successful run stores a complete copy: chunks of unchanged files are copied into the new run, so storage grows with each reanalysis. A manual retention command (`npm run prune-runs -w @codeatlas/api`, dry run by default) deletes superseded successful runs that no message or citation references; the latest successful run and every referenced run are always kept. When a later ingestion receives a complete GitHub tree without a file, that file's rows are deleted from every run, including older ones.
 
 ## Ownership
 

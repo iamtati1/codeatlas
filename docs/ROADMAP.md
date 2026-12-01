@@ -10,6 +10,14 @@ The work delivered as **Milestone 3: Persistent Code Intelligence** (Phases 1–
 - [x] Phase 3 — Dependency visualization: file neighborhoods, repository graph, cycles (`docs/DEPENDENCIES.md`)
 - [x] Phase 4 — Architecture overview (`docs/ARCHITECTURE_OVERVIEW.md`)
 
+## In progress: Milestone 4 — Local-first repository Q&A (`docs/ASSISTANT.md`)
+- [x] Local-first defaults: localhost binding, validated configuration, AI disabled unless configured
+- [x] Optional GitHub token and bounded rate-limit handling
+- [x] Hybrid lexical and structural retrieval with symbol-aware spans
+- [x] Snapshot-bound conversations and citations (migration 005), staleness, run retention
+- [x] Provider interface, fake provider, streaming API and Assistant tab
+- [ ] A real AI provider adapter (not selected)
+
 ## M1 — Foundation
 - [x] Workspace scaffold and dark dashboard shell
 - [x] Initial API health endpoint
@@ -31,10 +39,10 @@ The work delivered as **Milestone 3: Persistent Code Intelligence** (Phases 1–
 - [~] Interactive graph with filters and path exploration: focused file neighborhoods, a type-only filter, cycle detection, and a layered graph for small repositories are done. Path exploration between two files is not.
 
 ## M4 — AI code assistant
-- [~] Chunking and retrieval: source is stored as fixed 100-line chunks per analysis run. Retrieval is not implemented.
-- [ ] Embeddings and vector search
-- [ ] Grounded responses with file/line citations
-- [ ] Prompt-injection and data isolation tests
+- [x] Chunking and retrieval: deterministic lexical and structural retrieval with symbol-aware spans over the stored 100-line chunks
+- [ ] Embeddings and vector search (deliberately deferred; only if measured recall needs it)
+- [~] Grounded responses with file/line citations: citations are validated on the server and snapshot-bound; no real model provider yet
+- [~] Prompt-injection and data isolation tests: prompt boundary, marker spoofing and conversation isolation are tested with a fake provider; no tests against a real model
 
 ## M5 — Production readiness
 - [~] Observability, rate limits, background jobs: background ingestion jobs are done. Observability and rate limiting are not.

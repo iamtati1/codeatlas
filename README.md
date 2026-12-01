@@ -11,12 +11,15 @@ Milestone 3, **Persistent Code Intelligence**, is complete (Phases 1–4). CodeA
 - **Visualize dependencies**: a file's importers and imports, the repository graph (drawn for small repositories), and import cycles. See `docs/DEPENDENCIES.md`.
 - **Summarize the architecture**: file outcomes, languages, symbol kinds, dependency totals, cycles, and analysis health. See `docs/ARCHITECTURE_OVERVIEW.md`.
 
+Milestone 4, **local-first repository Q&A**, adds the assistant pipeline (`docs/ASSISTANT.md`): deterministic hybrid retrieval (symbols, identifier-aware full-text search, dependencies, documentation), answers pinned to one analysis run, server-validated citations that store the exact cited text and its hash, stale-answer detection, run retention, streaming, and the Assistant tab. **AI is disabled by default and no AI provider is included yet**: the pipeline is tested end to end with a fake provider, and saved conversations stay readable.
+
 Current limitations:
 
 - **JavaScript and TypeScript only.** They are the only analyzed languages, detected by file extension. Other files are listed in the explorer, and text files up to 1 MB can be read there, but they are not analyzed.
 - **No production authentication.** Local use relies on a development identity seam that is explicitly not authentication (`docs/INGESTION.md`). GitHub OAuth/App connection is not implemented.
-- **Public repositories only, unauthenticated GitHub API.** GitHub allows 60 requests per hour, so larger repositories can fail partway through ingestion.
-- **No AI features yet.** Embeddings, retrieval, and AI repository Q&A are not implemented.
+- **Local-first.** The API listens on `127.0.0.1` unless network access is explicitly enabled (`docs/INGESTION.md#network-binding`).
+- **Public repositories only.** An optional server-side `GITHUB_TOKEN` raises GitHub's limit from 60 to 5,000 requests per hour; without it, larger repositories can fail partway through ingestion. Rate-limit waits are bounded.
+- **No AI provider.** No real provider adapter exists, so AI answers are off. There are no embeddings or vector search; retrieval is lexical and structural.
 - **Dashboard placeholder.** The home dashboard's workspace summary is not connected to real data; per-repository data lives under Repositories.
 
 ## Stack
@@ -50,7 +53,7 @@ API health: http://localhost:4000/api/health
 - `npm test` — run API and web tests (set `TEST_DATABASE_URL` to include the PostgreSQL suites)
 
 ## Architecture
-See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/ANALYSIS.md`, `docs/CODE_INTELLIGENCE.md`, `docs/INGESTION.md`, `docs/EXPLORER.md`, `docs/DEPENDENCIES.md`, `docs/ARCHITECTURE_OVERVIEW.md`, and `docs/ROADMAP.md`.
+See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/ANALYSIS.md`, `docs/CODE_INTELLIGENCE.md`, `docs/INGESTION.md`, `docs/EXPLORER.md`, `docs/DEPENDENCIES.md`, `docs/ARCHITECTURE_OVERVIEW.md`, `docs/ASSISTANT.md`, and `docs/ROADMAP.md`.
 
 ## Security principles
 - Never store GitHub access tokens in plaintext.

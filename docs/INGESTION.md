@@ -106,7 +106,26 @@ A second signal takes the forced path immediately.
 2. Set the three development identity variables in `.env`.
 3. Run `npm run dev`.
 
-GitHub's unauthenticated API allows 60 requests per hour, so larger repositories can fail partway through. The job fails visibly, and the previous snapshot is kept.
+## GitHub access and rate limits
+
+Ingestion reads public repositories through the GitHub REST API (`services/github.ts`). Each file is one request, plus a few for the repository, branch and tree.
+
+- **Without a token**, GitHub allows 60 requests per hour.
+- **With `GITHUB_TOKEN`** set on the server (a fine-grained token with read-only access to public repositories), the limit is 5,000 per hour. The token stays in the server process: it is never stored in the database, returned by the API, sent to the browser, or written to logs or error messages. There is no token UI, and private repositories are not supported.
+
+Retries are bounded so a rate limit can never stall the single ingestion worker:
+
+- Rate-limit responses (403/429) are detected from `retry-after` and `x-ratelimit-remaining`/`x-ratelimit-reset`. If GitHub asks for a wait of at most 30 seconds, the request is retried after that wait; a longer wait fails the job immediately with a message such as "GitHub rate limit reached; GitHub asks to wait 46 min. Set GITHUB_TOKEN for a higher limit".
+- Server errors and network failures are retried with backoff (1 s, 2 s, 4 s, capped at 8 s).
+- At most 3 retries per request; every request has a 30-second timeout.
+- No database connection is held while waiting: GitHub calls happen outside ingestion's transactions.
+- If a shutdown times out waiting for the active job, the runner cancels that job's GitHub requests and waits.
+
+A failed ingestion is visible on the job, and the previous snapshot is kept.
+
+## Network binding
+
+The API is local-first. It listens on `127.0.0.1` by default (`API_HOST`). Listening on another interface requires both `API_HOST` and `CODEATLAS_ALLOW_NETWORK=true`; startup fails otherwise. The development identity is not authentication, so only expose the API on a network you trust. All settings are validated at startup (`src/config.ts`); invalid settings stop the server with a message that never includes secret values.
 
 ## Tests
 
@@ -118,6 +137,9 @@ GitHub's unauthenticated API allows 60 requests per hour, so larger repositories
 | `services/ingestion-jobs.integration.test.ts` | Job store, runner, restart recovery, graceful and timed-out shutdown, no use of a closed pool |
 | `routes/repositories.integration.test.ts` | Every route, validation, ownership (404 for other users), and one end-to-end ingestion through the API |
 | `services/repository-ingestion.test.ts` | `onProgress` event order and counts |
+| `services/github.test.ts` | Token and no-token requests, rate-limit waits, fail-fast, exhausted retries, timeouts, cancellation, no token in errors |
+| `services/github-ingestion.integration.test.ts` | No pool connection held during GitHub waits; a timed-out shutdown cancels the job's GitHub work |
+| `config.test.ts` | Localhost default, explicit network opt-in, configuration validation, AI disabled by default |
 | `apps/web` (Vitest + jsdom) | Input parsing, API client errors, form, status polling, pages |
 
 The PostgreSQL suites need `TEST_DATABASE_URL` (see [CODE_INTELLIGENCE.md](CODE_INTELLIGENCE.md#tests)). CI provides it. The root `npm test` runs the API and web suites.

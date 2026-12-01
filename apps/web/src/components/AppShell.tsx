@@ -1,6 +1,6 @@
 import { Bot, ChevronDown, CircleHelp, Github, LayoutDashboard, Search, Settings2, Workflow } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router';
+import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { API_URL } from '../api/client';
 
 type Health = 'checking' | 'online' | 'offline';
@@ -41,7 +41,15 @@ export function AppShell() {
           <NavLink to="/repositories" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
             <Github size={17} /><span>Repositories</span>
           </NavLink>
-          <button className="nav-item" disabled><Workflow size={17} /><span>Dependency graph</span><span className="soon">SOON</span></button>
+          {/* The graph is per repository (its Dependencies tab), so this opens the repository list. */}
+          <Link
+            to="/repositories"
+            className="nav-item"
+            aria-label="Dependency graph (per repository)"
+            title="Choose a repository, then open its Dependencies tab"
+          >
+            <Workflow size={17} /><span>Dependency graph</span><span className="soon">PER REPO</span>
+          </Link>
           <button className="nav-item" disabled><Bot size={17} /><span>AI assistant</span><span className="soon">SOON</span></button>
         </nav>
         <div className="sidebar-bottom">

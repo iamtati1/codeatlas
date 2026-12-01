@@ -3,13 +3,29 @@
 AI-powered code intelligence for understanding unfamiliar repositories.
 
 ## Status
-Milestone 1 foundation scaffold. The dashboard currently uses clearly labeled sample data; repository ingestion, authentication, graph analysis, and AI retrieval are not implemented yet.
+Milestone 3, **Persistent Code Intelligence**, is complete (Phases 1–4). CodeAtlas can:
+
+- **Ingest** a public GitHub repository as a background job, with progress reporting, restart recovery, and graceful shutdown. Each successful ingestion produces an analysis snapshot; a failed or interrupted reanalysis keeps the previous snapshot. See `docs/INGESTION.md`.
+- **Explore** the latest snapshot: browse folders, read source with line links, and see each file's symbols and imports. See `docs/EXPLORER.md`.
+- **Search symbols** across the repository by name and kind.
+- **Visualize dependencies**: a file's importers and imports, the repository graph (drawn for small repositories), and import cycles. See `docs/DEPENDENCIES.md`.
+- **Summarize the architecture**: file outcomes, languages, symbol kinds, dependency totals, cycles, and analysis health. See `docs/ARCHITECTURE_OVERVIEW.md`.
+
+Current limitations:
+
+- **JavaScript and TypeScript only.** They are the only analyzed languages, detected by file extension. Other files are listed in the explorer, and text files up to 1 MB can be read there, but they are not analyzed.
+- **No production authentication.** Local use relies on a development identity seam that is explicitly not authentication (`docs/INGESTION.md`). GitHub OAuth/App connection is not implemented.
+- **Public repositories only, unauthenticated GitHub API.** GitHub allows 60 requests per hour, so larger repositories can fail partway through ingestion.
+- **No AI features yet.** Embeddings, retrieval, and AI repository Q&A are not implemented.
+- **Dashboard placeholder.** The home dashboard's workspace summary is not connected to real data; per-repository data lives under Repositories.
 
 ## Stack
-- Frontend: React, TypeScript, Vite, Tailwind CSS
-- API: Node.js, Express, TypeScript
+- Frontend: React 18, TypeScript, Vite, React Router, plain CSS
+- API: Node.js, Express, TypeScript, zod
+- Analysis: tree-sitter (`web-tree-sitter`) grammars for JavaScript and TypeScript, run statically; repository code is never executed
 - Database: PostgreSQL (SQL-first migrations)
-- Later milestones: GitHub OAuth/App integration, AST parsing, graph analysis, retrieval-augmented generation
+- Tests: Vitest, Testing Library (jsdom), PostgreSQL integration suites in CI
+- Later milestones: GitHub OAuth/App integration, retrieval-augmented generation
 
 ## Requirements
 - Node.js 24+

@@ -16,10 +16,12 @@ Each API request runs inside one `REPEATABLE READ READ ONLY` transaction (`datab
 Every response includes the run it came from:
 
 ```json
-{ "snapshot": { "runId": "…", "commitSha": "…", "completedAt": "…", "analyzerVersion": "…" } }
+{ "snapshot": { "runId": "…", "commitSha": "…", "completedAt": "…", "analyzerVersion": "…", "treeTruncated": false } }
 ```
 
 Across requests, the web app remembers the first `runId` a page saw. If a later response has a different one, it shows **"A newer analysis of this repository is available"** with a Refresh button instead of quietly mixing runs on one screen.
+
+`treeTruncated` is true when GitHub returned an incomplete tree for that run.
 
 Only the latest successful run can be explored. Choosing an older run is not supported.
 

@@ -17,9 +17,11 @@ interface AppOptions {
     /** Called after an ingestion is queued (wakes the job runner). */
     onIngestionQueued?: () => void;
     log?: Pick<Console, 'error'>;
+    /** Per-statement timeout for dependency graph reads (tests lower it). */
+    graphStatementTimeoutMs?: number;
 }
 
-export function createApp({ pool, identity = null, onIngestionQueued, log = console }: AppOptions) {
+export function createApp({ pool, identity = null, onIngestionQueued, log = console, graphStatementTimeoutMs }: AppOptions) {
     const app = express();
     const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
 
@@ -70,7 +72,7 @@ export function createApp({ pool, identity = null, onIngestionQueued, log = cons
         '/api/v1',
         createIdentityMiddleware(pool, identity),
         createRepositoryRouter({ pool, onIngestionQueued }),
-        createExplorerRouter({ pool, log })
+        createExplorerRouter({ pool, log, graphStatementTimeoutMs })
     );
 
     app.use('/api', apiNotFoundHandler);

@@ -4,9 +4,13 @@ import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { SYMBOL_KINDS } from '../analysis/types.js';
 import { withReadSnapshot } from '../database/read-snapshot.js';
-import { asyncHandler, parseRequest } from '../http/errors.js';
+import { asyncHandler, HttpError, parseRequest } from '../http/errors.js';
 import { getRequestUser, requireUser } from '../http/identity.js';
 import { idOrNotFound } from '../http/params.js';
+import {
+    buildFileDependencies,
+    loadFileDependencies,
+} from '../services/dependency-queries.js';
 import { parseRepositoryPath } from '../services/explorer-paths.js';
 import {
     getFileContent,
@@ -37,7 +41,21 @@ const symbolQuery = z.object({
  * repository and its latest successful run, then reads inside one
  * REPEATABLE READ snapshot, so a response never mixes analysis runs.
  */
-export function createExplorerRouter({ pool, log = console }: { pool: Pool; log?: Pick<Console, 'error'> }): Router {
+/** Default per-statement limit for dependency graph reads. */
+export const GRAPH_STATEMENT_TIMEOUT_MS = 5_000;
+
+interface ExplorerRouterOptions {
+    pool: Pool;
+    log?: Pick<Console, 'error'>;
+    /** Per-statement timeout for dependency graph reads. */
+    graphStatementTimeoutMs?: number;
+}
+
+export function createExplorerRouter({
+    pool,
+    log = console,
+    graphStatementTimeoutMs = GRAPH_STATEMENT_TIMEOUT_MS,
+}: ExplorerRouterOptions): Router {
     const router = Router();
 
     router.use(requireUser);
@@ -114,6 +132,42 @@ export function createExplorerRouter({ pool, log = console }: { pool: Pool; log?
                     })
                 )
             );
+        })
+    );
+
+    /**
+     * Graph reads: same snapshot rules as the explorer, plus a statement
+     * timeout so one large repository cannot hold a pooled connection.
+     * Raw rows are returned; callers compute cycles after the transaction.
+     */
+    async function withDependencyGraph<T>(
+        repositoryIdParam: unknown,
+        ownerUserId: string,
+        load: (client: PoolClient, context: ExplorerContext) => Promise<T>
+    ) {
+        const timeout = Math.max(1, Math.floor(graphStatementTimeoutMs));
+        try {
+            return await withExplorer(repositoryIdParam, ownerUserId, async (client, context) => {
+                await client.query(`SET LOCAL statement_timeout = ${timeout}`);
+                return { raw: await load(client, context) };
+            });
+        } catch (error) {
+            if ((error as { code?: unknown }).code === '57014') {
+                throw new HttpError(503, 'graph_timeout', 'The dependency graph took too long to load. Try again, or focus on one file.');
+            }
+            throw error;
+        }
+    }
+
+    router.get(
+        '/repositories/:repositoryId/dependencies/file',
+        asyncHandler(async (request, response) => {
+            const user = getRequestUser(response);
+            const path = parseRepositoryPath(parseRequest(fileQuery, request.query).path, { allowRoot: false });
+            const { snapshot, raw } = await withDependencyGraph(request.params.repositoryId, user.id, (client, context) =>
+                loadFileDependencies(client, context, path)
+            );
+            response.json({ snapshot, ...buildFileDependencies(raw) });
         })
     );
 

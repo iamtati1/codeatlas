@@ -21,6 +21,8 @@ export interface Snapshot {
     commitSha: string;
     completedAt: Date | null;
     analyzerVersion: string;
+    /** GitHub truncated the run's tree, so files may be missing from the snapshot. */
+    treeTruncated: boolean;
 }
 
 export interface ExplorerContext {
@@ -76,11 +78,12 @@ export async function resolveExplorerContext(
             commitSha: run.commitSha,
             completedAt: run.completedAt,
             analyzerVersion: run.analyzerVersion,
+            treeTruncated: run.stats?.treeTruncated === true,
         },
     };
 }
 
-interface FileStateRow {
+export interface FileStateRow {
     is_binary: boolean;
     size_bytes: string | number;
     content_sha256: string | null;
@@ -88,7 +91,7 @@ interface FileStateRow {
     has_chunks: boolean;
 }
 
-function classifyFile(row: FileStateRow): FileStatus {
+export function classifyFile(row: FileStateRow): FileStatus {
     if (row.is_binary) return 'binary';
     if (Number(row.size_bytes) === 0) return 'empty';
     if (row.content_sha256 === null) return 'oversized';
@@ -199,13 +202,13 @@ export async function listDirectory(
 
 // ---- file detail ------------------------------------------------------------
 
-interface FileRow extends FileStateRow {
+export interface FileRow extends FileStateRow {
     id: string;
     path: string;
     language: string | null;
 }
 
-async function getFileRow(db: PoolClient, context: ExplorerContext, path: string): Promise<FileRow> {
+export async function getFileRow(db: PoolClient, context: ExplorerContext, path: string): Promise<FileRow> {
     const result = await db.query(
         `
         SELECT

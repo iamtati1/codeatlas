@@ -355,6 +355,50 @@ describe.skipIf(!TEST_DATABASE_URL)('code intelligence pipeline (PostgreSQL)', (
         expect(await listSymbols(schema.pool, first.analysisRunId)).toEqual(firstSymbols);
     });
 
+    it('persists files and chunks exactly across write-batch boundaries, then copies them forward', async () => {
+        // 620 files (> one 500-file upsert batch) of 210 lines each: 3 chunks
+        // per file, 1,860 chunks (> one 1,000-row chunk batch).
+        const files: Record<string, string> = {};
+        for (let index = 0; index < 620; index++) {
+            const lines = Array.from({ length: 210 }, (_, line) => `export const v${index}_${line} = ${line};`);
+            files[`pkg/f${String(index).padStart(3, '0')}.ts`] = `${lines.join('\n')}\n`;
+        }
+        const fixture = createFixtureRepository(files);
+        const first = await fixture.ingest();
+        expect(first.chunksCreated).toBe(1_860);
+
+        const rebuilt = async (runId: string) => {
+            const result = await schema.pool.query<{ path: string; content: string; chunks: number }>(
+                `
+                SELECT f.path, string_agg(c.content, E'\n' ORDER BY c.chunk_index) AS content, count(*)::int AS chunks
+                FROM code_chunks c JOIN repository_files f ON f.id = c.repository_file_id
+                WHERE c.analysis_run_id = $1
+                GROUP BY f.path ORDER BY f.path
+                `,
+                [runId]
+            );
+            return result.rows;
+        };
+
+        const firstRows = await rebuilt(first.analysisRunId);
+        expect(firstRows).toHaveLength(620);
+        for (const row of firstRows) {
+            expect(row.chunks, row.path).toBe(3);
+            expect(row.content, row.path).toBe(files[row.path]);
+        }
+
+        // Change one file; the other 619 are copied forward in one statement.
+        fixture.files.set('pkg/f000.ts', 'export const changed = true;\n');
+        const second = await fixture.ingest();
+        expect(second.filesProcessed).toBe(1);
+        expect(second.filesSkipped).toBe(619);
+
+        const secondRows = await rebuilt(second.analysisRunId);
+        expect(secondRows).toHaveLength(620);
+        expect(secondRows[0]).toEqual({ path: 'pkg/f000.ts', content: 'export const changed = true;\n', chunks: 1 });
+        expect(secondRows.slice(1)).toEqual(firstRows.slice(1));
+    }, 60_000);
+
     it('replaces the symbols of a changed file and keeps the previous run intact', async () => {
         const fixture = createFixtureRepository();
         const first = await fixture.ingest();

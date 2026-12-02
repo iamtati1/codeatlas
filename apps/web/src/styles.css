@@ -152,3 +152,6 @@ a.nav-item{text-decoration:none;cursor:pointer}.nav-item:disabled{opacity:.7;cur
 .composer textarea{flex:1;min-width:0;resize:vertical;min-height:44px;max-height:200px;background:#0b1120;border:1px solid #2a354b;border-radius:7px;color:#e8eaf2;font:inherit;font-size:13px;padding:10px 12px}.composer textarea:focus{outline:2px solid #6d61c8;outline-offset:1px}.composer textarea:disabled{opacity:.6}
 .composer .quiet-button,.composer .primary-button{flex-shrink:0;cursor:pointer}
 @media(max-width:760px){.assistant-layout{grid-template-columns:1fr}.assistant-layout.has-conversation .assistant-sidebar{display:none}.assistant-layout.has-conversation .back-to-conversations{display:inline-flex}.message.user{max-width:100%}.assistant-pane{padding:10px}}
+
+/* Milestone 5 phase 2: search feedback */
+.search-summary{font-size:11px;color:#8e9ab0;margin:0 0 10px}

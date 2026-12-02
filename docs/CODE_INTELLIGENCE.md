@@ -15,9 +15,9 @@ Repository ingestion analyzes each downloaded source file with the AST analyzer 
    - All other files are downloaded, hashed, and chunked.
    - Text files are then passed to `analyzer.analyze()`.
 3. **One persist transaction:**
-   1. Upsert changed files, now including `repository_files.language`, and write their chunks.
+   1. Upsert changed files, now including `repository_files.language`, and write their chunks. Both are batched (500 files per upsert; up to 1,000 chunks or 4 million characters per insert) rather than one statement per file and per chunk.
    2. Write each analyzed file's analysis (`services/analysis-persistence.ts`): one `file_analyses` row, then its `symbols` and `module_references`.
-   3. For reused files, copy chunks **and** analysis rows (outcomes, symbols, module references) from the previous snapshot captured in step 1.
+   3. For reused files, copy chunks **and** analysis rows (outcomes, symbols, module references) from the previous snapshot captured in step 1, each with one statement for all reused files.
    4. Delete files that disappeared from a complete (non-truncated) tree. This cascades to their rows.
    5. Resolve every module reference in the run and write `dependency_edges` (`services/dependency-persistence.ts`).
    6. Mark the run `succeeded` with stats, including `stats.analysis`.

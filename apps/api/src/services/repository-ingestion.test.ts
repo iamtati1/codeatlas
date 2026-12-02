@@ -45,6 +45,12 @@ function fallbackResult(sql: string) {
     return { rowCount: marksRunSucceeded ? 1 : 0, rows: [] };
 }
 
+/** Batched file upsert result: one row (id and path) per path, in order. */
+function upsertedFiles(params: unknown[] | undefined) {
+    const paths = (params?.[1] ?? []) as string[];
+    return paths.map((path, index) => ({ id: `repository-file-id-${index + 1}`, path }));
+}
+
 const queryMock = vi.fn();
 const releaseMock = vi.fn();
 
@@ -74,7 +80,7 @@ describe('ingestRepository', () => {
             Buffer.from('console.log("Hello");\n')
         );
 
-        queryMock.mockImplementation(async (sql: string) => {
+        queryMock.mockImplementation(async (sql: string, params?: unknown[]) => {
             if (sql.includes('INSERT INTO repositories')) {
                 return {
                     rowCount: 1,
@@ -99,7 +105,7 @@ describe('ingestRepository', () => {
             if (sql.includes('INSERT INTO repository_files')) {
                 return {
                     rowCount: 1,
-                    rows: [{ id: 'repository-file-id-1' }],
+                    rows: upsertedFiles(params),
                 };
             }
 
@@ -134,7 +140,7 @@ describe('ingestRepository', () => {
     });
 
     it('skips downloading unchanged files', async () => {
-        queryMock.mockImplementation(async (sql: string) => {
+        queryMock.mockImplementation(async (sql: string, params?: unknown[]) => {
             if (sql.includes('INSERT INTO repositories')) {
                 return {
                     rowCount: 1,
@@ -197,7 +203,7 @@ describe('ingestRepository', () => {
         // captured during setup.
         expect(queryMock).toHaveBeenCalledWith(
             expect.stringContaining('INSERT INTO code_chunks'),
-            ['repository-file-id-1', 'analysis-run-id-2', 'previous-run-id-1']
+            [['repository-file-id-1'], 'analysis-run-id-2', 'previous-run-id-1']
         );
         expect(queryMock).toHaveBeenCalledWith(
             expect.stringContaining('INSERT INTO symbols'),
@@ -212,7 +218,7 @@ describe('ingestRepository', () => {
     });
 
     it('downloads and processes files that have changed', async () => {
-        queryMock.mockImplementation(async (sql: string) => {
+        queryMock.mockImplementation(async (sql: string, params?: unknown[]) => {
             if (sql.includes('INSERT INTO repositories')) {
                 return {
                     rowCount: 1,
@@ -244,7 +250,7 @@ describe('ingestRepository', () => {
             if (sql.includes('INSERT INTO repository_files')) {
                 return {
                     rowCount: 1,
-                    rows: [{ id: 'repository-file-id-1' }],
+                    rows: upsertedFiles(params),
                 };
             }
 
@@ -272,7 +278,7 @@ describe('ingestRepository', () => {
             expect.stringContaining('INSERT INTO repository_files'),
             expect.arrayContaining([
                 'repository-id-1',
-                'src/index.ts',
+                ['src/index.ts'],
             ])
         );
     });
@@ -295,7 +301,7 @@ describe('ingestRepository', () => {
             expect.stringContaining('INSERT INTO repository_files'),
             expect.arrayContaining([
                 'repository-id-1',
-                'src/index.ts',
+                ['src/index.ts'],
             ])
         );
 
@@ -365,7 +371,7 @@ describe('ingestRepository', () => {
     });
 
     it('re-downloads unchanged files when the previous run used another analyzer version', async () => {
-        queryMock.mockImplementation(async (sql: string) => {
+        queryMock.mockImplementation(async (sql: string, params?: unknown[]) => {
             if (sql.includes('INSERT INTO repositories')) {
                 return { rowCount: 1, rows: [{ id: 'repository-id-1' }] };
             }
@@ -393,7 +399,7 @@ describe('ingestRepository', () => {
             }
 
             if (sql.includes('INSERT INTO repository_files')) {
-                return { rowCount: 1, rows: [{ id: 'repository-file-id-1' }] };
+                return { rowCount: 1, rows: upsertedFiles(params) };
             }
 
             return fallbackResult(sql);
@@ -468,7 +474,7 @@ describe('ingestRepository', () => {
         };
 
         function mockDatabase(state: MockState) {
-            queryMock.mockImplementation(async (sql: string) => {
+            queryMock.mockImplementation(async (sql: string, params?: unknown[]) => {
                 if (sql.includes('INSERT INTO repositories')) {
                     return { rowCount: 1, rows: [{ id: 'repository-id-1' }] };
                 }
@@ -493,7 +499,7 @@ describe('ingestRepository', () => {
                 }
 
                 if (sql.includes('INSERT INTO repository_files')) {
-                    return { rowCount: 1, rows: [{ id: 'repository-file-id-1' }] };
+                    return { rowCount: 1, rows: upsertedFiles(params) };
                 }
 
                 return fallbackResult(sql);
@@ -703,7 +709,7 @@ describe('ingestRepository', () => {
 
                 expect(result.filesProcessed).toBe(1);
                 expect(queryMock).toHaveBeenCalledWith('COMMIT');
-                expect(errorSpy).toHaveBeenCalledWith('Ingestion progress callback failed:', expect.any(Error));
+                expect(errorSpy).toHaveBeenCalledWith('Ingestion progress callback failed:', 'Error: listener bug');
             } finally {
                 errorSpy.mockRestore();
             }

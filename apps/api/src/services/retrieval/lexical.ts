@@ -48,6 +48,12 @@ export async function loadCodeTextHits(db: PoolClient, runId: string, terms: rea
     const query = orQuery(terms);
     if (!query) return [];
     const content = `left(c.content, ${MAX_INDEXED_CHARS})`;
+    // Cheap pre-filter. Every term is [a-z0-9]+ and the 'simple' configuration
+    // does no stemming, so a chunk whose vector matches a term contains that
+    // term as a case-insensitive substring. Skipping chunks without any term
+    // avoids building their vectors (the expensive part) and cannot change
+    // the result. (Not valid for the stemmed 'english' documentation search.)
+    const substrings = tsqueryTerms(terms).map((term) => `%${term}%`);
 
     const result = await db.query(
         `
@@ -64,11 +70,12 @@ export async function loadCodeTextHits(db: PoolClient, runId: string, terms: rea
         ) v
         WHERE c.analysis_run_id = $1
           AND NOT ${GENERATED_PATH_SQL}
+          AND lower(${content}) LIKE ANY ($4::text[])
           AND v.vec @@ q.q
         ORDER BY rank DESC, rf.path COLLATE "C", c.chunk_index
         LIMIT $3
         `,
-        [runId, query, limit]
+        [runId, query, limit, substrings]
     );
 
     return result.rows.map((row) => ({

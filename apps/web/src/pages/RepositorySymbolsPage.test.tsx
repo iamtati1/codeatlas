@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { makeRepository, mockFetch, type MockRequest } from '../test/fetch';
-import { RepositorySymbolsPage } from './RepositorySymbolsPage';
+import { RepositorySymbolsPage, searchSummary } from './RepositorySymbolsPage';
 
 const ID = '11111111-1111-4111-8111-111111111111';
 const SNAPSHOT = { runId: 'run-1', commitSha: 'abcdef1234', completedAt: null, analyzerVersion: 'v1' };
@@ -45,6 +45,32 @@ function symbolsApi(handler: (params: URLSearchParams) => { status: number; body
 }
 
 describe('RepositorySymbolsPage', () => {
+  it('announces how many symbols matched, and titles the tab with the repository and section', async () => {
+    symbolsApi((params) => ({
+      status: 200,
+      body: { snapshot: SNAPSHOT, symbols: params.get('q') === 'route' ? [symbol('Router.route')] : [symbol('a'), symbol('b')], nextCursor: params.get('q') ? null : 'next' },
+    }));
+    renderAt('?q=route&kind=function');
+
+    const summary = await screen.findByText('1 symbol matching “route” (function)');
+    expect(summary.getAttribute('role')).toBe('status');
+    expect(document.title).toBe('octocat/hello-world · Symbols · CodeAtlas');
+  });
+
+  it('suggests what to try when nothing matches', async () => {
+    symbolsApi(() => ({ status: 200, body: { snapshot: SNAPSHOT, symbols: [], nextCursor: null } }));
+    renderAt('?q=zzz&kind=class');
+
+    expect(await screen.findByText('No matching symbols')).toBeTruthy();
+    expect(screen.getByText(/Try a shorter part of the name, or All kinds/)).toBeTruthy();
+  });
+
+  it('summarizes counts, partial pages and filters', () => {
+    expect(searchSummary(50, true, '', '')).toBe('50+ symbols');
+    expect(searchSummary(2, false, 'a', '')).toBe('2 symbols matching “a”');
+    expect(searchSummary(1, false, '', 'class')).toBe('1 symbol (class)');
+  });
+
   it('debounces typing into one search and links results to the code view', async () => {
     const searches = symbolsApi((params) => ({
       status: 200,

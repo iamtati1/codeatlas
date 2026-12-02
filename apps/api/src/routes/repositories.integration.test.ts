@@ -189,6 +189,30 @@ describe.skipIf(!TEST_DATABASE_URL)('repository and ingestion routes (PostgreSQL
         expect((await request(owner.app).get('/api/v1/ingestions/not-a-uuid')).status).toBe(404);
     });
 
+    it('reports the same latest successful run the explorer serves when runs overlapped', async () => {
+        const email = newEmail();
+        const { app } = appFor(email);
+        await request(app).get('/api/v1/repositories');
+        const repositoryId = await seedRepository(email, 'acme/overlap');
+        // Created earlier but completed later: the explorer's snapshot.
+        await schema.pool.query(
+            `INSERT INTO analysis_runs (repository_id, commit_sha, analyzer_version, status, started_at, completed_at, created_at)
+             VALUES ($1, 'created-first', 'v', 'succeeded', now(), now() + interval '2 minutes', now() - interval '30 minutes'),
+                    ($1, 'created-second', 'v', 'succeeded', now(), now() + interval '1 minute', now() - interval '20 minutes')`,
+            [repositoryId]
+        );
+
+        const summary = await request(app).get(`/api/v1/repositories/${repositoryId}`);
+        expect(summary.body.latestSucceededRun.commitSha).toBe('created-first');
+        // The newest attempt overall is still the most recently created run.
+        expect(summary.body.latestRun.commitSha).toBe('new');
+
+        const explorer = await request(app).get(`/api/v1/repositories/${repositoryId}/tree`);
+        expect(explorer.status).toBe(200);
+        expect(explorer.body.snapshot.commitSha).toBe('created-first');
+        expect(explorer.body.snapshot.runId).toBe(summary.body.latestSucceededRun.id);
+    });
+
     it('lists repositories with their latest runs and active job, and re-ingests by repository id', async () => {
         const email = newEmail();
         const { app } = appFor(email);

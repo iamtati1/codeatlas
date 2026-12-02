@@ -1,5 +1,5 @@
 
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import {
     getPublicRepository,
     getRepositoryFileTree,
@@ -9,6 +9,7 @@ import {
     processFileContent,
     MAX_FILE_SIZE_BYTES,
 } from './content-processor.js';
+import { describeError } from '../http/errors.js';
 import { createCodeChunks } from './chunker.js';
 import {
     createSourceAnalyzer,
@@ -169,7 +170,7 @@ async function runIngestion(
         try {
             onProgress?.(event);
         } catch (error) {
-            console.error('Ingestion progress callback failed:', error);
+            console.error('Ingestion progress callback failed:', describeError(error));
         }
     };
 
@@ -317,7 +318,7 @@ async function runIngestion(
         try {
             await setupClient.query('ROLLBACK');
         } catch (rollbackError) {
-            console.error('Database rollback failed:', rollbackError);
+            console.error('Database rollback failed:', describeError(rollbackError));
         }
 
         throw error;
@@ -520,79 +521,23 @@ async function runIngestion(
         try {
             await client.query('BEGIN');
 
+            // Batched writes: one upsert per batch of files and one insert per
+            // batch of chunks, instead of one round trip per file and per chunk.
+            const fileIds = await upsertRepositoryFiles(client, repositoryId, preparedFiles);
+            await insertChunks(
+                client,
+                analysisRunId,
+                preparedFiles.flatMap((file) =>
+                    file.chunks.map((chunk) => ({ repositoryFileId: fileIds.get(file.path)!, chunk }))
+                )
+            );
+
             for (const file of preparedFiles) {
-                const fileResult = await client.query(
-                    `
-                    INSERT INTO repository_files (
-                        repository_id,
-                        path,
-                        language,
-                        size_bytes,
-                        content_sha256,
-                        blob_sha,
-                        is_binary,
-                        is_ignored,
-                        indexed_at
-                    )
-                    VALUES (
-                        $1, $2, $8, $3, $4, $5, $6, false,
-                        CASE WHEN $7 THEN now() ELSE NULL END
-                    )
-                    ON CONFLICT (repository_id, path)
-                    DO UPDATE SET
-                        language = EXCLUDED.language,
-                        size_bytes = EXCLUDED.size_bytes,
-                        content_sha256 = EXCLUDED.content_sha256,
-                        blob_sha = EXCLUDED.blob_sha,
-                        is_binary = EXCLUDED.is_binary,
-                        indexed_at = EXCLUDED.indexed_at
-                    RETURNING id
-                    `,
-                    [
-                        repositoryId,
-                        file.path,
-                        file.sizeBytes,
-                        file.contentSha256,
-                        file.blobSha,
-                        file.isBinary,
-                        file.indexed,
-                        file.language,
-                    ]
-                );
-
-                const repositoryFileId = fileResult.rows[0].id;
-
-                for (const chunk of file.chunks) {
-                    await client.query(
-                        `
-                        INSERT INTO code_chunks (
-                            repository_file_id,
-                            analysis_run_id,
-                            chunk_index,
-                            start_line,
-                            end_line,
-                            content,
-                            content_sha256
-                        )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7)
-                        `,
-                        [
-                            repositoryFileId,
-                            analysisRunId,
-                            chunk.chunkIndex,
-                            chunk.startLine,
-                            chunk.endLine,
-                            chunk.content,
-                            chunk.contentSha256,
-                        ]
-                    );
-                }
-
                 if (file.analysis) {
                     const written = await persistFileAnalysis(
                         client,
                         analysisRunId,
-                        repositoryFileId,
+                        fileIds.get(file.path)!,
                         file.analysis
                     );
 
@@ -612,7 +557,9 @@ async function runIngestion(
                     .filter((file) => isReused(file.path))
                     .map((file) => existingFiles.get(file.path)!);
 
-                for (const existingFile of reusedFiles) {
+                // One statement for every reused file (the unique key on
+                // file, run and chunk index serves this lookup).
+                if (reusedFiles.length > 0) {
                     await client.query(
                         `
                         INSERT INTO code_chunks (
@@ -635,10 +582,10 @@ async function runIngestion(
                             c.content_sha256,
                             c.metadata
                         FROM code_chunks c
-                        WHERE c.repository_file_id = $1
+                        WHERE c.repository_file_id = ANY($1::uuid[])
                           AND c.analysis_run_id = $3
                         `,
-                        [existingFile.id, analysisRunId, previousRun.id]
+                        [reusedFiles.map((existingFile) => existingFile.id), analysisRunId, previousRun.id]
                     );
                 }
 
@@ -722,7 +669,7 @@ async function runIngestion(
             try {
                 await client.query('ROLLBACK');
             } catch (rollbackError) {
-                console.error('Database rollback failed:', rollbackError);
+                console.error('Database rollback failed:', describeError(rollbackError));
             }
 
             throw error;
@@ -776,11 +723,131 @@ async function runIngestion(
                 [repositoryId]
             );
         } catch (statusError) {
-            console.error('Failed to record indexing failure:', statusError);
+            console.error('Failed to record indexing failure:', describeError(statusError));
         }
 
         throw error;
     }
+}
+
+/** Rows per file upsert; keeps each statement's parameters modest. */
+const FILE_BATCH_SIZE = 500;
+/** Chunk rows and characters per insert; chunks carry file content. */
+const CHUNK_BATCH_ROWS = 1_000;
+const CHUNK_BATCH_CHARACTERS = 4_000_000;
+
+/** Upserts the run's changed files in batches; returns path → file id. */
+async function upsertRepositoryFiles(
+    client: PoolClient,
+    repositoryId: string,
+    files: readonly PreparedFile[]
+): Promise<Map<string, string>> {
+    const ids = new Map<string, string>();
+
+    for (let offset = 0; offset < files.length; offset += FILE_BATCH_SIZE) {
+        const batch = files.slice(offset, offset + FILE_BATCH_SIZE);
+        const result = await client.query<{ id: string; path: string }>(
+            `
+            INSERT INTO repository_files (
+                repository_id,
+                path,
+                language,
+                size_bytes,
+                content_sha256,
+                blob_sha,
+                is_binary,
+                is_ignored,
+                indexed_at
+            )
+            SELECT
+                $1, f.path, f.language, f.size_bytes, f.content_sha256, f.blob_sha, f.is_binary, false,
+                CASE WHEN f.indexed THEN now() ELSE NULL END
+            FROM unnest(
+                $2::text[], $3::text[], $4::bigint[], $5::text[], $6::text[], $7::boolean[], $8::boolean[]
+            ) AS f(path, language, size_bytes, content_sha256, blob_sha, is_binary, indexed)
+            ON CONFLICT (repository_id, path)
+            DO UPDATE SET
+                language = EXCLUDED.language,
+                size_bytes = EXCLUDED.size_bytes,
+                content_sha256 = EXCLUDED.content_sha256,
+                blob_sha = EXCLUDED.blob_sha,
+                is_binary = EXCLUDED.is_binary,
+                indexed_at = EXCLUDED.indexed_at
+            RETURNING id, path
+            `,
+            [
+                repositoryId,
+                batch.map((file) => file.path),
+                batch.map((file) => file.language),
+                batch.map((file) => file.sizeBytes),
+                batch.map((file) => file.contentSha256),
+                batch.map((file) => file.blobSha),
+                batch.map((file) => file.isBinary),
+                batch.map((file) => file.indexed),
+            ]
+        );
+
+        for (const row of result.rows) {
+            ids.set(row.path, row.id);
+        }
+    }
+
+    if (ids.size !== files.length) {
+        throw new Error(`Expected ${files.length} repository file rows but wrote ${ids.size}.`);
+    }
+
+    return ids;
+}
+
+/** Inserts chunks in batches bounded by row count and total characters. */
+async function insertChunks(
+    client: PoolClient,
+    analysisRunId: string,
+    rows: readonly { repositoryFileId: string; chunk: PreparedFile['chunks'][number] }[]
+): Promise<void> {
+    let batch: typeof rows[number][] = [];
+    let characters = 0;
+
+    const flush = async () => {
+        if (batch.length === 0) return;
+        await client.query(
+            `
+            INSERT INTO code_chunks (
+                repository_file_id,
+                analysis_run_id,
+                chunk_index,
+                start_line,
+                end_line,
+                content,
+                content_sha256
+            )
+            SELECT c.repository_file_id, $1, c.chunk_index, c.start_line, c.end_line, c.content, c.content_sha256
+            FROM unnest($2::uuid[], $3::int[], $4::int[], $5::int[], $6::text[], $7::text[])
+                AS c(repository_file_id, chunk_index, start_line, end_line, content, content_sha256)
+            `,
+            [
+                analysisRunId,
+                batch.map((row) => row.repositoryFileId),
+                batch.map((row) => row.chunk.chunkIndex),
+                batch.map((row) => row.chunk.startLine),
+                batch.map((row) => row.chunk.endLine),
+                batch.map((row) => row.chunk.content),
+                batch.map((row) => row.chunk.contentSha256),
+            ]
+        );
+        batch = [];
+        characters = 0;
+    };
+
+    for (const row of rows) {
+        if (batch.length >= CHUNK_BATCH_ROWS || (batch.length > 0 && characters + row.chunk.content.length > CHUNK_BATCH_CHARACTERS)) {
+            await flush();
+        }
+        batch.push(row);
+        characters += row.chunk.content.length;
+    }
+
+    await flush();
 }
 
 /**

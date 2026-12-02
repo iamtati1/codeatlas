@@ -77,7 +77,16 @@ On the controlled fixture (`apps/api/src/test-support/qa-fixture.ts`, asserted i
 - recall for questions whose wording shares nothing with the code (a vocabulary gap is where embeddings might help later);
 - performance on large repositories.
 
-Full-text vectors are computed per query with no index, bounded by a 5-second statement timeout. That is fast on the fixture and on `unjs/ufo` (39 files), and unmeasured beyond.
+Full-text vectors are computed per query with no index, bounded by a 5-second statement timeout. Code search first skips chunks that contain none of the query terms as a case-insensitive substring. Terms are plain `[a-z0-9]` words and the `simple` configuration does not stem, so this cannot drop a match; documentation search uses stemming and has no such filter.
+
+Measured on a synthetic 2,000-file TypeScript repository (4,000 chunks per run, local PostgreSQL 16):
+
+| Question | Before | After |
+|---|---|---|
+| "How does authentication work?" (terms in about 1% of chunks) | 806 ms | 142 ms |
+| "Where is helper1234 defined?" (`helper` in every chunk) | about 1.6 s | about 1.5 s |
+
+When a query term appears in nearly every chunk, every vector is still built. A stored `tsvector` column with a GIN index would remove that cost, but it needs a migration and has not been approved.
 
 ## Citations and snapshots
 

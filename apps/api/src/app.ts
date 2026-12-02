@@ -2,7 +2,7 @@
 import cors from 'cors';
 import express from 'express';
 import type { Pool } from 'pg';
-import { apiNotFoundHandler, createErrorHandler } from './http/errors.js';
+import { apiNotFoundHandler, createErrorHandler, describeError } from './http/errors.js';
 import { createAiStatusRouter } from './http/ai.js';
 import { createHostGuard, securityHeaders } from './http/host-guard.js';
 import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
@@ -73,7 +73,7 @@ export function createApp({
                 database: result.rows[0].database,
             });
         } catch (error) {
-            console.error('Database health check failed:', error);
+            console.error('Database health check failed:', describeError(error));
 
             response.status(503).json({
                 status: 'error',

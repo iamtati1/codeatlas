@@ -1,4 +1,5 @@
 
+import { describeError } from './http/errors.js';
 import type { RunnerStopResult } from './services/ingestion-runner.js';
 
 export interface ShutdownDependencies {
@@ -47,7 +48,7 @@ export function createShutdownHandler(dependencies: ShutdownDependencies): (sign
                     () => true,
                     (error: unknown) => {
                         // Not listening (or already closed) means no requests remain.
-                        log.warn('HTTP server close reported an error:', error);
+                        log.warn('HTTP server close reported an error:', describeError(error));
                         return true;
                     }
                 ),
@@ -60,7 +61,7 @@ export function createShutdownHandler(dependencies: ShutdownDependencies): (sign
             try {
                 await closePool();
             } catch (error) {
-                log.error('Failed to close the database pool:', error);
+                log.error('Failed to close the database pool:', describeError(error));
                 exit(1);
                 return;
             }

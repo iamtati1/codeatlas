@@ -68,6 +68,14 @@ export function createErrorHandler(log: Pick<Console, 'error'> = console): Error
             return;
         }
 
+        // Other client errors reported by express.json(): fixed messages,
+        // never the parser's own text.
+        const bodyError = BODY_PARSER_ERRORS[(error as { type?: string }).type ?? ''];
+        if (bodyError) {
+            response.status(bodyError.status).json({ error: { code: bodyError.code, message: bodyError.message } });
+            return;
+        }
+
         // Malformed JSON bodies, reported by express.json().
         if ((error as { type?: string }).type === 'entity.parse.failed') {
             response.status(400).json({ error: { code: 'invalid_json', message: 'The request body is not valid JSON.' } });
@@ -82,6 +90,15 @@ export function createErrorHandler(log: Pick<Console, 'error'> = console): Error
 }
 
 const MAX_LOGGED_MESSAGE = 200;
+
+/** express.json() error types that are the client's fault (by body-parser `type`). */
+const BODY_PARSER_ERRORS: Record<string, { status: number; code: string; message: string }> = {
+    'entity.too.large': { status: 413, code: 'payload_too_large', message: 'The request body is too large.' },
+    'encoding.unsupported': { status: 415, code: 'unsupported_encoding', message: 'The request body encoding is not supported.' },
+    'charset.unsupported': { status: 415, code: 'unsupported_charset', message: 'The request body character set is not supported.' },
+    'request.aborted': { status: 400, code: 'request_aborted', message: 'The request was aborted before its body was received.' },
+    'request.size.invalid': { status: 400, code: 'invalid_request_size', message: 'The request body size does not match its Content-Length.' },
+};
 
 /** A bounded, single-line summary of an unknown error, safe for logs. */
 export function describeError(error: unknown): string {

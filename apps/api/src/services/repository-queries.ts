@@ -117,7 +117,11 @@ async function latestRunsByRepository(
         FROM analysis_runs
         WHERE repository_id = ANY($1::uuid[])
           AND ($2::analysis_status IS NULL OR status = $2::analysis_status)
-        ORDER BY repository_id, created_at DESC, id DESC
+        ORDER BY repository_id,
+            -- The latest successful run is chosen exactly as the explorer and
+            -- assistant choose their snapshot; any other run is the newest attempt.
+            CASE WHEN $2::analysis_status IS NULL THEN NULL ELSE completed_at END DESC NULLS LAST,
+            created_at DESC, id DESC
         `,
         [repositoryIds, status]
     );

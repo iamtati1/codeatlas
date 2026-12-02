@@ -17,6 +17,10 @@ The work delivered as **Milestone 3: Persistent Code Intelligence** (Phases 1–
 - [x] Snapshot-bound conversations and citations (migration 005), staleness, run retention
 - [x] Provider interface, fake provider, streaming API and Assistant tab
 
+## In progress: Milestone 5 — Hardening and polish
+- [x] Phase 1 — Local security: Host-name allowlist (DNS rebinding), security headers, bounded error logs, explorer statement timeout, localhost web dev server, pinned build tools and CI audit (`docs/INGESTION.md#network-binding`)
+- [~] Phase 2 — Reliability, performance and usability: pool error handling, final-status retries, a lost-wake fix in the runner, 413/415 body errors, batched ingestion writes, a full-text pre-filter, and dashboard, navigation and search feedback improvements. Awaiting review.
+
 Not part of Milestone 4: a real AI provider adapter. No provider has been selected, so AI answers stay disabled until one is added (see `docs/ASSISTANT.md`).
 
 ## M1 — Foundation

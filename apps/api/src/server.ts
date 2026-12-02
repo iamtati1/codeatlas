@@ -3,8 +3,8 @@ import dotenv from 'dotenv';
 
 dotenv.config({ path: '../../.env' });
 
-import { Pool } from 'pg';
 import { createApp } from './app.js';
+import { createDatabasePool } from './database/pool.js';
 import { ConfigError, loadServerConfig, type ServerConfig } from './config.js';
 import { loadDevelopmentIdentity } from './http/identity.js';
 import { listen } from './http/listen.js';
@@ -23,12 +23,7 @@ try {
   process.exit(1);
 }
 
-const pool = new Pool({
-  connectionString: config.databaseUrl,
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
-});
+const pool = createDatabasePool({ connectionString: config.databaseUrl });
 
 configureGitHub({ token: config.githubToken });
 

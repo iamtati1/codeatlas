@@ -66,6 +66,7 @@ const app = createApp({
   pool,
   identity: identity.enabled ? identity.identity : null,
   onIngestionQueued: () => runner.wake(),
+  allowedHosts: config.allowedHosts,
   // No provider adapter exists in this build, so AI stays disabled
   // (config.ai.provider can only be null; see config.ts).
   ai: null,

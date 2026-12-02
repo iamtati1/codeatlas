@@ -62,3 +62,4 @@ See `docs/ARCHITECTURE.md`, `docs/DATA_MODEL.md`, `docs/ANALYSIS.md`, `docs/CODE
 - Treat repository contents and AI-retrieved text as untrusted input.
 - Enforce repository ownership/authorization on every API request.
 - Keep secrets server-side and out of logs.
+- Bind to localhost and accept only known `Host` names by default (see `docs/INGESTION.md#network-binding`).

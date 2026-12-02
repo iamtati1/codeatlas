@@ -73,6 +73,7 @@ There is no trigram index. Substring search scans the run's symbols, which is fi
 | 404 | `not_analyzed` | No successful run yet. `details.latestRunStatus` is the latest run's status, or `null`. |
 | 400 | `invalid_cursor` | The cursor is malformed. |
 | 409 | `snapshot_changed` | The cursor belongs to an earlier run. Start again without a cursor. |
+| 503 | `query_timeout` | A database statement ran past the 5-second limit, so the read was cancelled and its connection released. Try again or narrow the request. |
 
 Cursors are opaque and tied to the run they were issued for. The web app handles `snapshot_changed` by reloading from the first page.
 

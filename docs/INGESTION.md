@@ -127,6 +127,14 @@ A failed ingestion is visible on the job, and the previous snapshot is kept.
 
 The API is local-first. It listens on `127.0.0.1` by default (`API_HOST`). Listening on another interface requires both `API_HOST` and `CODEATLAS_ALLOW_NETWORK=true`; startup fails otherwise. The development identity is not authentication, so only expose the API on a network you trust. All settings are validated at startup (`src/config.ts`); invalid settings stop the server with a message that never includes secret values.
 
+**Allowed host names.** Every request, health checks included, must carry a `Host` header naming `localhost`, `127.0.0.1` or `[::1]` (any port), or a name listed in `CODEATLAS_ALLOWED_HOSTS`; anything else gets `403 host_not_allowed`. This blocks DNS rebinding, where a web page on another site points its own host name at 127.0.0.1 to reach the local API. `CODEATLAS_ALLOW_NETWORK=true` requires `CODEATLAS_ALLOWED_HOSTS`: list the names or addresses clients use, comma-separated, without ports or wildcards.
+
+**Response headers.** The API sends `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`, and no `X-Powered-By`. Unexpected errors are logged as the error name, code and a short single-line message only, never the full error object or stack.
+
+**Web dev server.** `npm run dev` serves the web app on `localhost` only. To reach it from another device on a trusted network, run `npm run dev:lan -w @codeatlas/web` (binds `0.0.0.0`); the API then needs its own network settings above, and `WEB_ORIGIN` set to the web app's address.
+
+**Dependencies.** Web build tools are pinned to exact versions, and CI runs `npm audit --audit-level=high` after installing.
+
 ## Tests
 
 | Suite | Covers |
@@ -139,7 +147,8 @@ The API is local-first. It listens on `127.0.0.1` by default (`API_HOST`). Liste
 | `services/repository-ingestion.test.ts` | `onProgress` event order and counts |
 | `services/github.test.ts` | Token and no-token requests, rate-limit waits, fail-fast, exhausted retries, timeouts, cancellation, no token in errors |
 | `services/github-ingestion.integration.test.ts` | No pool connection held during GitHub waits; a timed-out shutdown cancels the job's GitHub work |
-| `config.test.ts` | Localhost default, explicit network opt-in, configuration validation, AI disabled by default |
+| `config.test.ts` | Localhost default, explicit network opt-in with allowed host names, configuration validation, AI disabled by default |
+| `http/host-guard.test.ts` | Allowed and rejected Host names on every route (health included), configured names, security headers, bounded error logging |
 | `apps/web` (Vitest + jsdom) | Input parsing, API client errors, form, status polling, pages |
 
 The PostgreSQL suites need `TEST_DATABASE_URL` (see [CODE_INTELLIGENCE.md](CODE_INTELLIGENCE.md#tests)). CI provides it. The root `npm test` runs the API and web suites.

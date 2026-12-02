@@ -6,7 +6,7 @@ The **Assistant** tab (`/repositories/:id/assistant`) answers questions about a 
 
 ## Local-first boundaries
 
-- **Binding.** The API listens on `127.0.0.1`. Another interface needs `API_HOST` plus `CODEATLAS_ALLOW_NETWORK=true` (see `docs/INGESTION.md#network-binding`).
+- **Binding.** The API listens on `127.0.0.1`. Another interface needs `API_HOST`, `CODEATLAS_ALLOW_NETWORK=true` and `CODEATLAS_ALLOWED_HOSTS`; requests with any other `Host` name are refused (see `docs/INGESTION.md#network-binding`).
 - **Identity.** It is the development identity seam, which is not authentication. There is no OAuth, no hosted multi-user deployment, and no private repository support.
 - **AI off unless configured.** `CODEATLAS_AI_PROVIDER` must name an adapter compiled into the build. None exist, so any value fails startup. With AI disabled:
   - `GET /api/v1/ai/status` reports `{ enabled: false }`;

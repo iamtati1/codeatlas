@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Pool, PoolClient } from 'pg';
 import { createTestSchema, TEST_DATABASE_URL, type TestSchema } from '../test-support/database.js';
 
 /** In-memory GitHub: per-repository files, optional hidden paths (truncated tree). */
@@ -453,6 +454,52 @@ describe.skipIf(!TEST_DATABASE_URL)('repository explorer (PostgreSQL)', () => {
             const fresh = await request(owner).get(api(repo.repositoryId, '/tree'));
             expect(fresh.body.snapshot.runId).toBe(observed.committed.analysisRunId);
             expect(fresh.body.entries.map((entry: { name: string }) => entry.name)).toEqual(['a.ts', 'new.ts']);
+        });
+    });
+
+    describe('statement timeout', () => {
+        it('returns 503 query_timeout when an explorer statement exceeds the timeout, and releases the connection', async () => {
+            // Arm after the timeout is set, then delay the next statement past a 50 ms limit.
+            let armed = false;
+            let released = 0;
+            const slowPool = {
+                connect: async () => {
+                    const client = await schema.pool.connect();
+                    const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+                    const release = client.release.bind(client);
+                    (client as unknown as { query: unknown }).query = (text: unknown, ...rest: unknown[]) => {
+                        if (typeof text === 'string' && text.includes('statement_timeout')) {
+                            armed = true;
+                            return query(text, ...rest);
+                        }
+                        if (armed && typeof text === 'string' && !/^\s*(ROLLBACK|COMMIT)/i.test(text)) {
+                            armed = false;
+                            return query('SELECT pg_sleep(1)').then(() => query(text, ...rest));
+                        }
+                        return query(text, ...rest);
+                    };
+                    (client as unknown as { release: unknown }).release = (...args: unknown[]) => {
+                        released += 1;
+                        return (release as (...a: unknown[]) => void)(...args);
+                    };
+                    return client as PoolClient;
+                },
+                query: schema.pool.query.bind(schema.pool),
+            } as unknown as Pool;
+            log.error.mockClear();
+
+            for (const suffix of ['/tree', '/symbols?q=a']) {
+                armed = false;
+                const slow = createApp({ pool: slowPool, identity: { email: OWNER }, log, statementTimeoutMs: 50 });
+                const response = await request(slow).get(api(fixture.repositoryId, suffix));
+                expect(response.status, suffix).toBe(503);
+                expect(response.body.error.code).toBe('query_timeout');
+            }
+            expect(released).toBe(2);
+            expect(log.error).not.toHaveBeenCalled();
+
+            // The default timeout leaves normal reads alone.
+            expect((await request(owner).get(api(fixture.repositoryId, '/tree'))).status).toBe(200);
         });
     });
 

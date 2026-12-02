@@ -74,7 +74,20 @@ export function createErrorHandler(log: Pick<Console, 'error'> = console): Error
             return;
         }
 
-        log.error('Unhandled API error:', error);
+        // Name, code and a short message only: never the full object, which
+        // can carry request bodies, SQL parameters, stacks or provider text.
+        log.error('Unhandled API error:', describeError(error));
         response.status(500).json({ error: { code: 'internal_error', message: 'An unexpected error occurred.' } });
     };
+}
+
+const MAX_LOGGED_MESSAGE = 200;
+
+/** A bounded, single-line summary of an unknown error, safe for logs. */
+export function describeError(error: unknown): string {
+    if (!(error instanceof Error)) return `non-error value (${typeof error})`;
+    const code = (error as { code?: unknown }).code;
+    const message = error.message.replace(/\s+/g, ' ').trim();
+    const short = message.length > MAX_LOGGED_MESSAGE ? `${message.slice(0, MAX_LOGGED_MESSAGE)}…` : message;
+    return `${error.name}${typeof code === 'string' || typeof code === 'number' ? ` [${code}]` : ''}: ${short}`;
 }

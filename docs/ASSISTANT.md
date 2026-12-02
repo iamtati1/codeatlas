@@ -38,7 +38,7 @@ Hybrid lexical and structural retrieval over one run. There are no embeddings, n
 | `query.ts` | Question → terms: stop words removed, identifiers first, and a small pinned concept map (auth → login, session, token, …) |
 | `identifiers.ts` | Splits camelCase, PascalCase, snake_case, kebab-case, dotted names, acronyms and digits (`XMLHttpRequest` → xml, http, request), keeping the joined original |
 | `symbols.ts` | Symbol matches: **exact** identifier named in the question (10), **full** every name part matched (7), **word** (5), **partial** (1–5; concept-map terms count half; generic words like `get` don't match alone) |
-| `lexical.ts` | PostgreSQL full-text search over analyzed code chunks (`simple` configuration over the text plus its identifier-split form), and path segment matches |
+| `lexical.ts` | PostgreSQL full-text search over analyzed code chunks, using each chunk's stored vector (`simple` configuration over the text plus its identifier-split form; migration 006), and path segment matches |
 | `documentation.ts` | Markdown, reST and text files with the `english` configuration, ranked and budgeted separately |
 | `dependencies.ts` | One hop over Phase 3 edges from the top 2 files (runtime edges first), with the imported names |
 | `ranking.ts` | Deterministic file score: symbol + full-text (relative) + path + matched-term bonus; ×0.6 for tests and fixtures; ties by path in byte order |
@@ -77,16 +77,20 @@ On the controlled fixture (`apps/api/src/test-support/qa-fixture.ts`, asserted i
 - recall for questions whose wording shares nothing with the code (a vocabulary gap is where embeddings might help later);
 - performance on large repositories.
 
-Full-text vectors are computed per query with no index, bounded by a 5-second statement timeout. Code search first skips chunks that contain none of the query terms as a case-insensitive substring. Terms are plain `[a-z0-9]` words and the `simple` configuration does not stem, so this cannot drop a match; documentation search uses stemming and has no such filter.
+Code search reads a **stored** vector per chunk (`code_chunks.search_vector`, migration 006) instead of building one per chunk on every question. The vector is `code_chunk_search_vector(content)`: the `simple` configuration over the first 200,000 characters plus their identifier-split form. That is the same expression the search used to build per query, so matches and ranks are unchanged; `retrieval.integration.test.ts` checks both against the old per-query SQL. Searches read one run's chunks through `code_chunks_analysis_run_idx`. There is no GIN index (measured: little gain at current sizes). Documentation search still builds `english` vectors per query.
 
-Measured on a synthetic 2,000-file TypeScript repository (4,000 chunks per run, local PostgreSQL 16):
+Measured on real code (`@octokit` and `zod` sources from `node_modules`, a 2,841-chunk run, local PostgreSQL 18), median per question:
 
-| Question | Before | After |
+| Question | Before 006 | After 006 |
 |---|---|---|
-| "How does authentication work?" (terms in about 1% of chunks) | 806 ms | 142 ms |
-| "Where is helper1234 defined?" (`helper` in every chunk) | about 1.6 s | about 1.5 s |
+| Where are types and interfaces declared? (1,814 matching chunks) | 1,723 ms | 25 ms |
+| Where is the function that returns the value? (1,774) | 1,571 ms | 23 ms |
+| How does authentication work? (586) | 794 ms | 25 ms |
+| Where is paginateRest used? (380) | 613 ms | 18 ms |
 
-When a query term appears in nearly every chunk, every vector is still built. A stored `tsvector` column with a GIN index would remove that cost, but it needs a migration and has not been approved.
+The "after" times are from the implemented code (`docs/proposals/chunk-search-bench/bench-implemented.mts`). They range from 13 to 25 ms depending on the plan PostgreSQL picks: an index scan of the run when it is a small share of `code_chunks`, otherwise a sequential scan. Every question measured took 3–25 ms.
+
+Costs: about 3.7 KB of storage per chunk (roughly 3.3 times the `code_chunks` table), and about 0.4 ms per new chunk at ingestion. Reused chunks copy their vector forward rather than recomputing it. Measured on the same repository: an unchanged re-ingest takes 470 ms (336 ms before 006), and an initial ingest of 2,841 chunks takes 2.9 s (1.7 s before). The full measurements, alternatives and rollback are in `docs/proposals/CHUNK_SEARCH_VECTOR.md`.
 
 ## Citations and snapshots
 
@@ -136,6 +140,8 @@ When the client disconnects, the provider request is aborted and the answer is s
 - **Reused from migration 001:** `conversations`, and the `messages` columns `content`, `model` and `token_usage`.
 
 Apply it after 001–004: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/005_assistant_conversations.sql`.
+
+**Migration 006** (`006_code_chunk_search_vector.sql`) adds the stored code-search vectors described under Retrieval. Code search needs it. Apply it with the API stopped: it locks `code_chunks` while it fills the vectors (about 0.4 ms per chunk), in one transaction. Rollback: `rollback/006_code_chunk_search_vector.down.sql`. Revert the code first, since search reads the column.
 
 ## Adding a real provider later
 

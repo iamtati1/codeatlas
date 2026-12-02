@@ -420,3 +420,137 @@ describe.skipIf(!TEST_DATABASE_URL)('migration 004 ingestion jobs (PostgreSQL)',
         expect(await tableExists(pool, 'ingestion_jobs')).toBe(true);
     });
 });
+
+describe.skipIf(!TEST_DATABASE_URL)('migration 006 code chunk search vectors (PostgreSQL)', () => {
+    let schema: TestSchema | undefined;
+
+    afterEach(async () => {
+        await schema?.dispose();
+        schema = undefined;
+    });
+
+    const MIGRATION = '006_code_chunk_search_vector.sql';
+    const ROLLBACK = 'rollback/006_code_chunk_search_vector.down.sql';
+    // Every code_chunks column that existed before 006.
+    const CHUNK_COLUMNS =
+        'id, repository_file_id, analysis_run_id, chunk_index, start_line, end_line, content, content_sha256, embedding, metadata, created_at';
+
+    async function schemaThrough005() {
+        schema = await createTestSchema({
+            migrations: [
+                '001_initial_schema.sql',
+                '002_allow_pending_content_hashes.sql',
+                '003_persistent_code_intelligence.sql',
+                '004_ingestion_jobs.sql',
+                '005_assistant_conversations.sql',
+            ],
+        });
+        return schema;
+    }
+
+    const chunkRows = (pool: TestSchema['pool']) =>
+        pool.query(`SELECT ${CHUNK_COLUMNS} FROM code_chunks ORDER BY id`).then((result) => result.rows);
+    const vectorOf = (pool: TestSchema['pool'], id: string) =>
+        pool.query('SELECT search_vector::text AS v FROM code_chunks WHERE id = $1', [id]).then((result) => result.rows[0].v as string);
+
+    async function addChunk(pool: TestSchema['pool'], seeded: { runId: string; fileA: { id: string } }, index: number, content: string) {
+        const result = await pool.query(
+            `INSERT INTO code_chunks (repository_file_id, analysis_run_id, chunk_index, start_line, end_line, content, content_sha256)
+             VALUES ($1, $2, $3, 1, 1, $4, 'h') RETURNING id`,
+            [seeded.fileA.id, seeded.runId, index, content]
+        );
+        return result.rows[0].id as string;
+    }
+
+    it('backfills every existing chunk and changes no existing column or row', async () => {
+        const { pool, applyMigration } = await schemaThrough005();
+        const seeded = await seedLegacyData(pool);
+        await addChunk(pool, seeded, 1, 'export class XMLHttpRequestHandler { parseJSON2(value_id: string) {} }');
+        const before = await snapshotLegacyTables(pool);
+        const chunksBefore = await chunkRows(pool);
+
+        await applyMigration(MIGRATION);
+
+        expect(await chunkRows(pool)).toEqual(chunksBefore);
+        const { code_chunks: _withVectors, ...rest } = await snapshotLegacyTables(pool);
+        const { code_chunks: _without, ...restBefore } = before;
+        expect(rest).toEqual(restBefore);
+
+        const vectors = await pool.query(
+            'SELECT count(*)::int AS total, count(*) FILTER (WHERE search_vector = code_chunk_search_vector(content))::int AS matching FROM code_chunks'
+        );
+        expect(vectors.rows[0]).toEqual({ total: 2, matching: 2 });
+        const column = await pool.query(
+            "SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'code_chunks' AND column_name = 'search_vector'"
+        );
+        expect(column.rows[0].is_nullable).toBe('NO');
+    });
+
+    it('stores the identifier-split vector the search used to build per query', async () => {
+        const { pool, applyMigration } = await schemaThrough005();
+        await applyMigration(MIGRATION);
+        const seeded = await seedLegacyData(pool);
+        const id = await addChunk(pool, seeded, 1, 'export class XMLHttpRequestHandler { parseJSON2(value_id: string) {} }');
+
+        const vector = await vectorOf(pool, id);
+        for (const token of ["'xmlhttprequesthandler'", "'xml'", "'http'", "'request'", "'handler'", "'parsejson2'", "'parse'", "'json'", "'2'", "'value'", "'id'"]) {
+            expect(vector, token).toContain(token);
+        }
+        // Only the first 200,000 characters are indexed.
+        const longId = await addChunk(pool, seeded, 2, `${'a '.repeat(100_000)}beyondTheLimit`);
+        expect(await vectorOf(pool, longId)).not.toContain('beyond');
+    });
+
+    it('fills a missing vector, keeps a supplied one, and recomputes on content change', async () => {
+        const { pool, applyMigration } = await schemaThrough005();
+        await applyMigration(MIGRATION);
+        const seeded = await seedLegacyData(pool);
+
+        // A writer that does not know the column (filled by the trigger).
+        const filled = await addChunk(pool, seeded, 1, 'function fetchUserProfile() {}');
+        expect(await vectorOf(pool, filled)).toContain("'profile'");
+
+        // Copy-forward supplies the stored vector; it is kept as given.
+        const copied = await pool.query(
+            `INSERT INTO code_chunks (repository_file_id, analysis_run_id, chunk_index, start_line, end_line, content, content_sha256, search_vector)
+             SELECT repository_file_id, analysis_run_id, 9, start_line, end_line, content, content_sha256, search_vector
+             FROM code_chunks WHERE id = $1 RETURNING id`,
+            [filled]
+        );
+        expect(await vectorOf(pool, copied.rows[0].id)).toBe(await vectorOf(pool, filled));
+
+        // Changing content recomputes the vector.
+        await pool.query("UPDATE code_chunks SET content = 'const renamedThing = 1;' WHERE id = $1", [filled]);
+        const updated = await vectorOf(pool, filled);
+        expect(updated).toContain("'renamed'");
+        expect(updated).not.toContain("'profile'");
+
+        // The column cannot be emptied.
+        await expect(pool.query('UPDATE code_chunks SET search_vector = NULL WHERE id = $1', [filled])).rejects.toMatchObject({ code: '23502' });
+    });
+
+    it('rolls back to the exact previous rows and can be re-applied', async () => {
+        const { pool, applyMigration, applySqlFile } = await schemaThrough005();
+        const seeded = await seedLegacyData(pool);
+        await addChunk(pool, seeded, 1, 'export const value = 1;');
+        const chunksBefore = await chunkRows(pool);
+
+        await applyMigration(MIGRATION);
+        await applySqlFile(ROLLBACK);
+
+        const remaining = await pool.query(
+            `SELECT
+                (SELECT count(*)::int FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'code_chunks' AND column_name = 'search_vector') AS columns,
+                (SELECT count(*)::int FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = current_schema() AND p.proname IN ('code_chunk_search_vector', 'code_chunks_fill_search_vector')) AS functions,
+                (SELECT count(*)::int FROM pg_trigger WHERE tgrelid = 'code_chunks'::regclass AND NOT tgisinternal) AS triggers,
+                (SELECT count(*)::int FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'code_chunks_analysis_run_idx') AS indexes`
+        );
+        expect(remaining.rows[0]).toEqual({ columns: 0, functions: 0, triggers: 0, indexes: 0 });
+        expect(await chunkRows(pool)).toEqual(chunksBefore);
+
+        // The rollback is safe to run twice, and the migration re-applies.
+        await applySqlFile(ROLLBACK);
+        await applyMigration(MIGRATION);
+        expect((await pool.query('SELECT count(*)::int AS n FROM code_chunks WHERE search_vector = code_chunk_search_vector(content)')).rows[0].n).toBe(2);
+    });
+});

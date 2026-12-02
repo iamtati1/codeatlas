@@ -26,6 +26,14 @@ Migration 005 (`005_assistant_conversations.sql`) makes conversations usable for
 - `messages` gains `analysis_run_id` (the run an answer was generated from), `status` (`streaming`, `complete`, `insufficient_evidence`, `failed`, `cancelled`), `error_code` and `completed_at`; at most one answer streams per conversation.
 - `message_citations`: each validated citation with its run, file (set to NULL if the file is later removed), path, line range, exact cited text, and the SHA-256 of that text and of the file. Citations stay readable and verifiable without the run's chunks. See `docs/ASSISTANT.md`.
 
+Migration 006 (`006_code_chunk_search_vector.sql`) stores each chunk's full-text vector for assistant code search:
+
+- `code_chunks.search_vector` (`tsvector`, NOT NULL), defined once by the function `code_chunk_search_vector(content)`.
+- A `BEFORE INSERT OR UPDATE OF content` trigger fills the vector when a writer leaves it NULL, and recomputes it when content changes. Ingestion copies vectors forward for reused chunks.
+- `code_chunks_analysis_run_idx` on `code_chunks (analysis_run_id)`.
+
+The vectors are derived data: the rollback drops them without losing any source data. See `docs/ASSISTANT.md` and `docs/proposals/CHUNK_SEARCH_VECTOR.md`.
+
 Analysis data is scoped to a run, like `code_chunks`, so every successful run is a complete snapshot. The current snapshot is the repository's latest `succeeded` run. See `docs/CODE_INTELLIGENCE.md`.
 
 ## Source retention

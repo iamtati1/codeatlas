@@ -1,5 +1,4 @@
 import type { PoolClient } from 'pg';
-import { sqlIdentifierSplit } from './identifiers.js';
 import { tsqueryTerms } from './query.js';
 
 /**
@@ -47,35 +46,29 @@ export function orQuery(terms: readonly string[]): string | null {
 export async function loadCodeTextHits(db: PoolClient, runId: string, terms: readonly string[], limit = 40): Promise<ChunkHit[]> {
     const query = orQuery(terms);
     if (!query) return [];
-    const content = `left(c.content, ${MAX_INDEXED_CHARS})`;
-    // Cheap pre-filter. Every term is [a-z0-9]+ and the 'simple' configuration
-    // does no stemming, so a chunk whose vector matches a term contains that
-    // term as a case-insensitive substring. Skipping chunks without any term
-    // avoids building their vectors (the expensive part) and cannot change
-    // the result. (Not valid for the stemmed 'english' documentation search.)
-    const substrings = tsqueryTerms(terms).map((term) => `%${term}%`);
 
+    // code_chunks.search_vector (migration 006) is stored when the chunk is
+    // written: code_chunk_search_vector(content), the 'simple' vector of the
+    // first MAX_INDEXED_CHARS characters plus their identifier-split form.
+    // Reading it instead of building one per chunk per question is what makes
+    // common-word questions fast; matches and ranks are the same.
     const result = await db.query(
         `
         SELECT c.repository_file_id, rf.path, c.chunk_index, c.start_line, c.end_line,
-               ts_rank_cd(v.vec, q.q) AS rank
+               ts_rank_cd(c.search_vector, q.q) AS rank
         FROM code_chunks c
         JOIN repository_files rf ON rf.id = c.repository_file_id
         JOIN file_analyses fa
           ON fa.repository_file_id = c.repository_file_id AND fa.analysis_run_id = c.analysis_run_id
          AND fa.status = 'analyzed'
         CROSS JOIN (SELECT to_tsquery('simple', $2) AS q) q
-        CROSS JOIN LATERAL (
-            SELECT to_tsvector('simple', ${content} || ' ' || ${sqlIdentifierSplit(content)}) AS vec
-        ) v
         WHERE c.analysis_run_id = $1
           AND NOT ${GENERATED_PATH_SQL}
-          AND lower(${content}) LIKE ANY ($4::text[])
-          AND v.vec @@ q.q
+          AND c.search_vector @@ q.q
         ORDER BY rank DESC, rf.path COLLATE "C", c.chunk_index
         LIMIT $3
         `,
-        [runId, query, limit, substrings]
+        [runId, query, limit]
     );
 
     return result.rows.map((row) => ({

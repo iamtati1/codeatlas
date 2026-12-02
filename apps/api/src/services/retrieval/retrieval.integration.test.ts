@@ -14,6 +14,8 @@ const { retrieveEvidence } = await import('./retrieve.js');
 const { splitIdentifier } = await import('./identifiers.js');
 const { sqlIdentifierSplit } = await import('./identifiers.js');
 const { DEFAULT_BUDGET } = await import('./budget.js');
+const { GENERATED_PATH_SQL, MAX_INDEXED_CHARS, loadCodeTextHits, orQuery } = await import('./lexical.js');
+const { normalizeQuestion } = await import('./query.js');
 
 const OWNER = 'qa-owner@example.test';
 let schema: TestSchema;
@@ -135,12 +137,75 @@ describe.skipIf(!TEST_DATABASE_URL)('retrieval on a controlled fixture (PostgreS
         }
     });
 
+    it('stores exactly the vector code search used to build per query (migration 006)', async () => {
+        const content = `left(content, ${MAX_INDEXED_CHARS})`;
+        const result = await schema.pool.query(
+            `SELECT count(*)::int AS total,
+                    count(*) FILTER (WHERE search_vector = to_tsvector('simple', ${content} || ' ' || ${sqlIdentifierSplit(content)}))::int AS same
+             FROM code_chunks`
+        );
+        expect(result.rows[0].total).toBeGreaterThan(0);
+        expect(result.rows[0].same).toBe(result.rows[0].total);
+    });
+
+    it('returns exactly the rows, order and ranks of the per-query vector search', async () => {
+        // The search before migration 006, kept here as the reference.
+        const reference = async (runId: string, terms: readonly string[], limit = 40) => {
+            const query = orQuery(terms);
+            if (!query) return [];
+            const content = `left(c.content, ${MAX_INDEXED_CHARS})`;
+            const result = await schema.pool.query(
+                `SELECT c.repository_file_id, rf.path, c.chunk_index, c.start_line, c.end_line, ts_rank_cd(v.vec, q.q) AS rank
+                 FROM code_chunks c
+                 JOIN repository_files rf ON rf.id = c.repository_file_id
+                 JOIN file_analyses fa ON fa.repository_file_id = c.repository_file_id AND fa.analysis_run_id = c.analysis_run_id AND fa.status = 'analyzed'
+                 CROSS JOIN (SELECT to_tsquery('simple', $2) AS q) q
+                 CROSS JOIN LATERAL (SELECT to_tsvector('simple', ${content} || ' ' || ${sqlIdentifierSplit(content)}) AS vec) v
+                 WHERE c.analysis_run_id = $1 AND NOT ${GENERATED_PATH_SQL} AND v.vec @@ q.q
+                 ORDER BY rank DESC, rf.path COLLATE "C", c.chunk_index
+                 LIMIT $3`,
+                [runId, query, limit]
+            );
+            return result.rows.map((row) => ({ fileId: row.repository_file_id, path: row.path, chunkIndex: row.chunk_index, startLine: row.start_line, endLine: row.end_line, rank: Number(row.rank) }));
+        };
+        const questions = [
+            'How does authentication work?',
+            'Where is user registration handled?',
+            'What happens when a task is submitted?',
+            'Which files call getUserProfile?',
+            'How is buildReport generated?',
+            'Where is the function that returns the value?',
+            'How is the weather today?',
+        ];
+        const client = await schema.pool.connect();
+        try {
+            let compared = 0;
+            for (const question of questions) {
+                const terms = normalizeQuestion(question).terms;
+                const expected = await reference(firstRunId, terms);
+                expect(await loadCodeTextHits(client, firstRunId, terms), question).toEqual(expected);
+                compared += expected.length;
+            }
+            expect(compared).toBeGreaterThan(10);
+        } finally {
+            client.release();
+        }
+    });
+
     it('never mixes runs: a pinned older run sees only its own files', async () => {
         github.repositories.get('qa')!.set('src/auth/oauth.ts', 'export function oauthLogin(token: string) {\n    return token;\n}\n');
         const second = await ingestRepository(schema.pool, { ownerUserId: ownerId, owner: 'codeatlas', repo: 'qa' });
 
         const latest = await retrieve('How does oauthLogin work?');
         expect(latest.runId).toBe(second.analysisRunId);
+        // Reused chunks carry their stored vectors into the new run.
+        const vectors = await schema.pool.query(
+            `SELECT count(*)::int AS total, count(*) FILTER (WHERE search_vector = code_chunk_search_vector(content))::int AS correct
+             FROM code_chunks WHERE analysis_run_id = $1`,
+            [second.analysisRunId]
+        );
+        expect(vectors.rows[0].total).toBeGreaterThan(0);
+        expect(vectors.rows[0].correct).toBe(vectors.rows[0].total);
         expect(latest.evidence[0]).toMatchObject({ path: 'src/auth/oauth.ts' });
 
         const pinned = await retrieve('How does oauthLogin work?', firstRunId);

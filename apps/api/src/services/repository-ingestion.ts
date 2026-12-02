@@ -558,7 +558,8 @@ async function runIngestion(
                     .map((file) => existingFiles.get(file.path)!);
 
                 // One statement for every reused file (the unique key on
-                // file, run and chunk index serves this lookup).
+                // file, run and chunk index serves this lookup). The stored
+                // search vector is copied too: recomputing it is the slow part.
                 if (reusedFiles.length > 0) {
                     await client.query(
                         `
@@ -570,7 +571,8 @@ async function runIngestion(
                             end_line,
                             content,
                             content_sha256,
-                            metadata
+                            metadata,
+                            search_vector
                         )
                         SELECT
                             c.repository_file_id,
@@ -580,7 +582,8 @@ async function runIngestion(
                             c.end_line,
                             c.content,
                             c.content_sha256,
-                            c.metadata
+                            c.metadata,
+                            c.search_vector
                         FROM code_chunks c
                         WHERE c.repository_file_id = ANY($1::uuid[])
                           AND c.analysis_run_id = $3

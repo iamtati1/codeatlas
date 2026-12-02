@@ -205,6 +205,10 @@ describe('ingestRepository', () => {
             expect.stringContaining('INSERT INTO code_chunks'),
             [['repository-file-id-1'], 'analysis-run-id-2', 'previous-run-id-1']
         );
+        // The stored search vector is copied, not recomputed (migration 006).
+        const copy = queryMock.mock.calls.find(([statement]) => String(statement).includes('FROM code_chunks c'));
+        expect(String(copy?.[0])).toMatch(/metadata,\s+search_vector\s*\)/);
+        expect(String(copy?.[0])).toContain('c.search_vector');
         expect(queryMock).toHaveBeenCalledWith(
             expect.stringContaining('INSERT INTO symbols'),
             ['previous-run-id-1', 'analysis-run-id-2', ['repository-file-id-1']]

@@ -24,6 +24,7 @@ export const MIGRATIONS = [
     '003_persistent_code_intelligence.sql',
     '004_ingestion_jobs.sql',
     '005_assistant_conversations.sql',
+    '006_code_chunk_search_vector.sql',
 ] as const;
 
 export type MigrationName = (typeof MIGRATIONS)[number];

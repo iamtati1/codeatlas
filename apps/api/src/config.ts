@@ -5,16 +5,24 @@
  * - The API binds to 127.0.0.1. Listening on any other interface requires
  *   CODEATLAS_ALLOW_NETWORK=true as well as API_HOST.
  * - AI features are off unless CODEATLAS_AI_PROVIDER names an available
- *   provider adapter. This build ships none, so any value is rejected.
+ *   provider adapter (`openai`). Unset, empty or `disabled` keeps AI off.
  *
  * Error messages name the offending variable but never echo a secret value.
  */
 
+export interface OpenAiConfig {
+    /** Server-side only: never logged, echoed in errors, or sent to clients. */
+    apiKey: string;
+    model: string;
+}
+
 export interface AiConfig {
     /** Provider adapter name, or null when AI is disabled. */
-    provider: string | null;
+    provider: AiProviderName | null;
     /** Upper bound for one answer, including streaming. */
     timeoutMs: number;
+    /** Set when provider is `openai`. */
+    openai: OpenAiConfig | null;
 }
 
 export interface ServerConfig {
@@ -40,8 +48,14 @@ export class ConfigError extends Error {
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_AI_TIMEOUT_MS = 60_000;
 
-/** Names of provider adapters compiled into this build. None yet. */
-export const AVAILABLE_AI_PROVIDERS: readonly string[] = [];
+/** Names of provider adapters compiled into this build. */
+export const AVAILABLE_AI_PROVIDERS = ['openai'] as const;
+export type AiProviderName = (typeof AVAILABLE_AI_PROVIDERS)[number];
+
+/** Used when OPENAI_MODEL is unset: a small, low-cost model with a long context. */
+export const DEFAULT_OPENAI_MODEL = 'gpt-5.4-mini';
+
+const isAiProviderName = (name: string): name is AiProviderName => (AVAILABLE_AI_PROVIDERS as readonly string[]).includes(name);
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
@@ -118,14 +132,34 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         }
     }
 
-    const providerName = env.CODEATLAS_AI_PROVIDER?.trim() || null;
-    if (providerName && !AVAILABLE_AI_PROVIDERS.includes(providerName)) {
-        problems.push(
-            `CODEATLAS_AI_PROVIDER="${providerName}" is not an available provider. ` +
-                (AVAILABLE_AI_PROVIDERS.length === 0
-                    ? 'This build includes no AI provider adapters; leave it unset to keep AI disabled.'
-                    : `Available: ${AVAILABLE_AI_PROVIDERS.join(', ')}.`)
-        );
+    const rawProvider = env.CODEATLAS_AI_PROVIDER?.trim().toLowerCase() ?? '';
+    let providerName: AiProviderName | null = null;
+    if (rawProvider !== '' && rawProvider !== 'disabled') {
+        if (isAiProviderName(rawProvider)) {
+            providerName = rawProvider;
+        } else {
+            problems.push(
+                // The value is not echoed, in case a secret was pasted into the wrong variable.
+                'CODEATLAS_AI_PROVIDER is not an available provider. ' +
+                    `Available: ${AVAILABLE_AI_PROVIDERS.join(', ')}; or "disabled" (the default) to keep AI off.`
+            );
+        }
+    }
+
+    let openai: OpenAiConfig | null = null;
+    if (providerName === 'openai') {
+        const apiKey = env.OPENAI_API_KEY?.trim() ?? '';
+        const model = env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
+        // Shape checks only; the key's value is never echoed.
+        if (!apiKey) {
+            problems.push('CODEATLAS_AI_PROVIDER=openai needs OPENAI_API_KEY. Set it in .env, or set CODEATLAS_AI_PROVIDER=disabled.');
+        } else if (!/^[A-Za-z0-9_-]{20,512}$/.test(apiKey)) {
+            problems.push('OPENAI_API_KEY is set but is not a valid OpenAI API key format.');
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(model)) {
+            problems.push('OPENAI_MODEL must be an OpenAI model id such as gpt-5.4-mini (letters, digits, ".", "_", ":" and "-").');
+        }
+        openai = { apiKey, model };
     }
     const aiTimeoutMs = integer(problems, 'CODEATLAS_AI_TIMEOUT_MS', env.CODEATLAS_AI_TIMEOUT_MS, DEFAULT_AI_TIMEOUT_MS, {
         min: 1_000,
@@ -144,6 +178,6 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         databaseUrl,
         shutdownTimeoutMs,
         githubToken,
-        ai: { provider: providerName, timeoutMs: aiTimeoutMs },
+        ai: { provider: providerName, timeoutMs: aiTimeoutMs, openai },
     };
 }

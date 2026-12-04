@@ -1,8 +1,8 @@
 import type { AnswerRequest } from './provider.js';
 
 /**
- * Prompt construction for provider adapters (none exist yet; adapters must
- * use this rather than building their own prompts).
+ * Prompt construction for provider adapters (adapters must use this rather
+ * than building their own prompts).
  *
  * Trust boundary: the system text is the only instruction source.
  * Repository content (code, comments, READMEs, configuration, fixtures) and

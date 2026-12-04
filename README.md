@@ -11,7 +11,7 @@ Milestone 3, **Persistent Code Intelligence**, is complete (Phases 1–4). CodeA
 - **Visualize dependencies**: a file's importers and imports, the repository graph (drawn for small repositories), and import cycles. See `docs/DEPENDENCIES.md`.
 - **Summarize the architecture**: file outcomes, languages, symbol kinds, dependency totals, cycles, and analysis health. See `docs/ARCHITECTURE_OVERVIEW.md`.
 
-Milestone 4, **local-first repository Q&A**, adds the assistant pipeline (`docs/ASSISTANT.md`): deterministic hybrid retrieval (symbols, identifier-aware full-text search, dependencies, documentation), answers pinned to one analysis run, server-validated citations that store the exact cited text and its hash, stale-answer detection, run retention, streaming, and the Assistant tab. **AI is disabled by default and no AI provider is included yet**: the pipeline is tested end to end with a fake provider, and saved conversations stay readable.
+Milestone 4, **local-first repository Q&A**, adds the assistant pipeline (`docs/ASSISTANT.md`): deterministic hybrid retrieval (symbols, identifier-aware full-text search, dependencies, documentation), answers pinned to one analysis run, server-validated citations that store the exact cited text and its hash, stale-answer detection, run retention, streaming, and the Assistant tab. **AI is disabled by default.** OpenAI can be enabled with `CODEATLAS_AI_PROVIDER=openai` and `OPENAI_API_KEY` (see "Enabling OpenAI" in `docs/ASSISTANT.md`); with AI off, saved conversations stay readable.
 
 Current limitations:
 
@@ -19,7 +19,7 @@ Current limitations:
 - **No production authentication.** Local use relies on a development identity seam that is explicitly not authentication (`docs/INGESTION.md`). GitHub OAuth/App connection is not implemented.
 - **Local-first.** The API listens on `127.0.0.1` unless network access is explicitly enabled (`docs/INGESTION.md#network-binding`).
 - **Public repositories only.** An optional server-side `GITHUB_TOKEN` raises GitHub's limit from 60 to 5,000 requests per hour; without it, larger repositories can fail partway through ingestion. Rate-limit waits are bounded.
-- **No AI provider.** No real provider adapter exists, so AI answers are off. There are no embeddings or vector search; retrieval is lexical and structural.
+- **One AI provider, off by default.** OpenAI is the only provider. Enabling it sends the retrieved source excerpts for each answerable question to OpenAI. There are no embeddings or vector search; retrieval is lexical and structural.
 - **Dashboard placeholder.** The home dashboard's workspace summary is not connected to real data; per-repository data lives under Repositories.
 
 ## Stack
@@ -28,7 +28,8 @@ Current limitations:
 - Analysis: tree-sitter (`web-tree-sitter`) grammars for JavaScript and TypeScript, run statically; repository code is never executed
 - Database: PostgreSQL (SQL-first migrations)
 - Tests: Vitest, Testing Library (jsdom), PostgreSQL integration suites in CI
-- Later milestones: GitHub OAuth/App integration, a real AI provider for answer generation
+- AI: optional OpenAI provider (official `openai` SDK), off by default
+- Later milestones: GitHub OAuth/App integration
 
 ## Requirements
 - Node.js 24+

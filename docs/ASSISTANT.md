@@ -2,13 +2,13 @@
 
 The **Assistant** tab (`/repositories/:id/assistant`) answers questions about a repository from its latest analysis. It cites the exact files and lines it used and pins every answer to one analysis run.
 
-**AI is disabled by default, and this build includes no AI provider.** The pipeline is complete and tested end to end with a deterministic fake provider: retrieval, sufficiency checks, streaming, citation validation, persistence, staleness and the UI. Answering real questions requires adding a provider adapter. No repository source is sent anywhere until one is added and configured.
+**AI is disabled by default.** One provider is included: **OpenAI** (see "Enabling OpenAI" below). Until it is configured, no repository source is sent anywhere. Automated tests use a deterministic fake provider and mocked OpenAI HTTP, so they need no key and make no paid calls.
 
 ## Local-first boundaries
 
 - **Binding.** The API listens on `127.0.0.1`. Another interface needs `API_HOST`, `CODEATLAS_ALLOW_NETWORK=true` and `CODEATLAS_ALLOWED_HOSTS`; requests with any other `Host` name are refused (see `docs/INGESTION.md#network-binding`).
 - **Identity.** It is the development identity seam, which is not authentication. There is no OAuth, no hosted multi-user deployment, and no private repository support.
-- **AI off unless configured.** `CODEATLAS_AI_PROVIDER` must name an adapter compiled into the build. None exist, so any value fails startup. With AI disabled:
+- **AI off unless configured.** `CODEATLAS_AI_PROVIDER` is unset, empty or `disabled` by default. `openai` is the only other accepted value; anything else fails startup, and there is no fallback to another provider. With AI disabled:
   - `GET /api/v1/ai/status` reports `{ enabled: false }`;
   - asking returns `503 ai_disabled`;
   - saved conversations stay readable.
@@ -143,14 +143,45 @@ Apply it after 001–004: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrati
 
 **Migration 006** (`006_code_chunk_search_vector.sql`) adds the stored code-search vectors described under Retrieval. Code search needs it. Apply it with the API stopped: it locks `code_chunks` while it fills the vectors (about 0.4 ms per chunk), in one transaction. Rollback: `rollback/006_code_chunk_search_vector.down.sql`. Revert the code first, since search reads the column.
 
-## Adding a real provider later
+## Enabling OpenAI
 
-1. Implement `AnswerProvider` (`services/ai/provider.ts`).
+Set these in the repository-root `.env` (read by the API only; nothing here reaches the browser):
+
+| Variable | Value |
+|---|---|
+| `CODEATLAS_AI_PROVIDER` | `openai` (default `disabled`) |
+| `OPENAI_API_KEY` | Your OpenAI API key. Required when the provider is `openai`; startup fails clearly without it. |
+| `OPENAI_MODEL` | Optional. Default `gpt-5.4-mini`. Any chat-completions model id, e.g. `gpt-5.4`. |
+| `CODEATLAS_AI_TIMEOUT_MS` | Optional. Upper bound for one answer, default 60,000. |
+
+Restart the API. It logs `AI provider: openai (model …)` and `GET /api/v1/ai/status` reports `{ enabled: true, provider: "openai" }`. To turn AI off again, set `CODEATLAS_AI_PROVIDER=disabled` (or remove it) and restart; everything else keeps working and saved conversations stay readable.
+
+**What is sent.** Only the prompt from `buildPrompt`: the system rules, the question, up to 6 earlier turns, and the retrieved evidence excerpts with their paths and line ranges. Insufficient-evidence questions are answered locally and never reach OpenAI. Review OpenAI's data-handling terms before enabling it on code you may not share.
+
+**How it works** (`services/ai/openai-provider.ts`, selected in `services/ai/runtime.ts`):
+
+- Uses the official `openai` SDK (pinned) and streaming Chat Completions with usage reporting, capped at 8,000 output tokens. The model gets no tools.
+- The base URL is pinned to `https://api.openai.com/v1`, so an `OPENAI_BASE_URL` in the environment cannot redirect the key. SDK logging is off.
+- Citation markers in the streamed text go through the same server-side validation as any provider: markers for evidence that was not sent are removed, and only supplied evidence becomes a citation.
+- One retry for transient failures, then errors map to fixed messages:
+
+| OpenAI outcome | Answer error code | Shown to the user |
+|---|---|---|
+| 429 (rate limit or exhausted quota) | `rate_limited` | The AI provider is rate limiting requests. Try again later. |
+| 401, 403, 404 (unknown model), 400, 5xx, network failure | `unavailable` | The AI provider is unavailable. |
+| Answer timeout | `timeout` | The AI provider took too long to answer. |
+| Empty or content-filtered answer | `invalid_response` | The AI provider returned an unusable response. |
+
+The server log records only the HTTP status and OpenAI's short error code (e.g. `OpenAI request failed: status 401 (invalid_api_key).`), never the key, OpenAI's error message or the prompt.
+
+## Adding another provider
+
+1. Implement `AnswerProvider` (`services/ai/provider.ts`), as `openai-provider.ts` does.
    - Build prompts with `buildPrompt`.
    - Stream text events, and report usage if available.
    - Stop promptly when the signal aborts.
    - Throw `ProviderError` codes.
-2. Register its name in `AVAILABLE_AI_PROVIDERS` (`config.ts`) and construct it in `server.ts`.
+2. Add its name to `AVAILABLE_AI_PROVIDERS` and its settings to `loadServerConfig` (`config.ts`), and construct it in `createAiRuntime` (`services/ai/runtime.ts`).
 3. Review the provider's data-handling terms. Configuring it sends the retrieved source excerpts to that provider.
 
 The fake provider (`test-support/fake-provider.ts`) is for tests only and is never selected by configuration.
@@ -162,11 +193,13 @@ The fake provider (`test-support/fake-provider.ts`) is for tests only and is nev
 | `services/retrieval/retrieval-units.test.ts` | Identifier splitting, query normalization, symbol scoring, spans (nested, large, no symbols, overlaps), ranking, budget |
 | `services/retrieval/retrieval.integration.test.ts` | Fixture questions with expected files and lines, documentation separation, exclusions, determinism, budget, exact text and hashes, SQL/TypeScript splitting parity, pinned runs, verification failures, endpoint ownership |
 | `services/ai/ai-units.test.ts` | Marker streaming (split chunks, spoofing), citation validation, prompt boundary and escaping, safe provider errors |
-| `routes/assistant.integration.test.ts` | AI disabled, isolation, the event-stream protocol, persisted citations, fabricated, foreign and spoofed markers, insufficient evidence (provider not called), history, failure, timeout, disconnect, 409, staleness (changed, unchanged, missing, failed run), retention, restart recovery, migration 005 and rollback |
+| `services/ai/openai-provider.test.ts` | The OpenAI adapter over the real SDK with mocked HTTP: request shape and shared prompt, pinned base URL, streaming and usage, configured model, error mapping (401, 403, 404, 400, 429, 5xx, network), no key or error text in messages or logs, cancellation, timeout, empty and filtered answers, provider selection |
+| `config.test.ts` | AI disabled by default, unknown providers rejected without echoing the value, OpenAI key required and not echoed, default and custom model, invalid model |
+| `routes/assistant.integration.test.ts` | AI disabled, isolation, OpenAI end to end with mocked HTTP (status, grounded citations, invented markers dropped, insufficient evidence without a call, safe API errors), the event-stream protocol, persisted citations, fabricated, foreign and spoofed markers, insufficient evidence (provider not called), history, failure, timeout, disconnect, 409, staleness (changed, unchanged, missing, failed run), retention, restart recovery, migration 005 and rollback |
 | `apps/web` `RepositoryAssistantPage.test.tsx`, `lib/sse.test.ts` | Disabled state, saved conversations, stale and citation statuses, text-only rendering, citation navigation, streaming, stop, errors, 409, insufficient and failed answers, Enter and Shift+Enter |
 
 For local browser checks, `test-support/fake-ai-server.ts` runs the API with the fake provider and the seeded fixture. It refuses any database not named `codeatlas_m4_qa*`.
 
 ## Not included
 
-Embeddings, pgvector or any vector database; content-addressed storage or changes to chunk storage; private repositories; OAuth; hosted multi-user deployment; model tool use; shell execution; write actions; and any real AI provider.
+Embeddings, pgvector or any vector database; content-addressed storage or changes to chunk storage; private repositories; OAuth; hosted multi-user deployment; model tool use; shell execution; write actions; and AI providers other than OpenAI.

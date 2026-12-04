@@ -84,7 +84,10 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
 
     const sleep = (ms: number) =>
         new Promise<void>((resolve) => {
-            if (wakePending) {
+            // A stop() or wake() that arrived while a claim was in flight had
+            // no sleep to interrupt; honour it now instead of sleeping a full
+            // poll interval (which made stop() wait that long).
+            if (stopping || wakePending) {
                 wakePending = false;
                 resolve();
                 return;

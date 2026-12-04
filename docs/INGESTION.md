@@ -57,7 +57,7 @@ A job looks like this:
 - **Running.** `services/ingestion-runner.ts` runs inside the API process.
   - It claims the oldest queued job with `FOR UPDATE SKIP LOCKED`.
   - It runs one job at a time, which protects GitHub's rate limit and keeps event-loop contention low.
-  - It polls every 2 seconds, and a new request wakes it immediately. A wake that arrives while a claim is in flight is remembered, so a job queued at that moment is not left waiting for the next poll.
+  - It polls every 2 seconds, and a new request wakes it immediately. A wake or a stop that arrives while a claim is in flight is remembered, so a job queued at that moment is not left waiting for the next poll, and shutdown does not wait a full poll interval.
 - **Progress writes.** `services/ingestion-progress.ts` turns the synchronous `onProgress` callback into ordered, non-blocking database writes:
   - At most one write is in flight and one is pending; newer state is merged into the pending write.
   - `run_created` and phase changes are always written.
@@ -145,7 +145,7 @@ The API is local-first. It listens on `127.0.0.1` by default (`API_HOST`). Liste
 | `http/identity.test.ts` | All three identity conditions; 401 without an identity |
 | `database/migrations.integration.test.ts` | Migration 004 on existing data, constraints, rollback |
 | `services/ingestion-progress.test.ts` | Write ordering, merging, throttling, flush, failure handling |
-| `services/ingestion-jobs.integration.test.ts` | Job store, runner, a wake during an empty claim, final-status retries and give-up, restart recovery, graceful and timed-out shutdown, no use of a closed pool |
+| `services/ingestion-jobs.integration.test.ts` | Job store, runner, a wake or stop during an empty claim, final-status retries and give-up, restart recovery, graceful and timed-out shutdown, no use of a closed pool |
 | `database/pool.integration.test.ts` | The pool survives PostgreSQL terminating an idle connection, logs a bounded summary, and reconnects |
 | `http/errors.test.ts` | Request bodies over 1 MB (413) and unsupported encodings (415) are client errors, not logged 500s |
 | `routes/repositories.integration.test.ts` | Every route, validation, ownership (404 for other users), and one end-to-end ingestion through the API |

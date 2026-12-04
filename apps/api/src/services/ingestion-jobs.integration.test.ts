@@ -310,6 +310,35 @@ describe.skipIf(!TEST_DATABASE_URL)('ingestion jobs (PostgreSQL)', () => {
             await runner.stop();
         });
 
+        it('stops promptly when stop() arrives while an empty claim is in flight', async () => {
+            await clearActiveJobs();
+            const claimDone = gate();
+            const claimHeld = gate();
+            let held = false;
+            const pool = {
+                query: async (...args: unknown[]) => {
+                    const result = await (schema.pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                    if (!held && String(args[0]).includes('FOR UPDATE SKIP LOCKED')) {
+                        held = true;
+                        claimDone.open();
+                        await claimHeld.opened;
+                    }
+                    return result;
+                },
+                connect: schema.pool.connect.bind(schema.pool),
+            } as unknown as Pool;
+            const runner = createIngestionRunner({ pool, ingest: fakeIngest(), pollIntervalMs: 60_000, log: quietLog() });
+
+            runner.start();
+            await claimDone.opened;
+            const stopped = runner.stop({ timeoutMs: 10_000 });
+            claimHeld.open();
+
+            const started = Date.now();
+            expect(await stopped).toEqual({ outcome: 'idle', activeJobId: null });
+            expect(Date.now() - started).toBeLessThan(1_000);
+        });
+
         it('retries a failed final status write instead of leaving the job running', async () => {
             await clearActiveJobs();
             const owner = await createUser();

@@ -21,6 +21,8 @@ export interface ServerConfig {
     port: number;
     host: string;
     allowNetwork: boolean;
+    /** Extra host names accepted in the Host header (DNS-rebinding guard). */
+    allowedHosts: string[];
     databaseUrl: string;
     shutdownTimeoutMs: number;
     /** Server-side GitHub token for higher rate limits; never sent to clients. */
@@ -88,6 +90,20 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         );
     }
 
+    const allowedHosts = (env.CODEATLAS_ALLOWED_HOSTS ?? '')
+        .split(',')
+        .map((host) => host.trim().toLowerCase())
+        .filter(Boolean);
+    const invalidHost = allowedHosts.find((host) => !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$|^\[[0-9a-f:.]+\]$/.test(host));
+    if (invalidHost !== undefined) {
+        problems.push(`CODEATLAS_ALLOWED_HOSTS contains an invalid host name: ${invalidHost}. Use plain host names (no ports, schemes or wildcards), separated by commas.`);
+    }
+    if (allowNetwork && allowedHosts.length === 0) {
+        problems.push(
+            'CODEATLAS_ALLOW_NETWORK=true also needs CODEATLAS_ALLOWED_HOSTS: the host names (comma-separated) clients will use to reach the API. Loopback names are always allowed.'
+        );
+    }
+
     const databaseUrl = env.DATABASE_URL?.trim() ?? '';
     if (!databaseUrl) problems.push('DATABASE_URL is required.');
 
@@ -124,6 +140,7 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         port,
         host,
         allowNetwork,
+        allowedHosts,
         databaseUrl,
         shutdownTimeoutMs,
         githubToken,

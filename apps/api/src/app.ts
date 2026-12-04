@@ -2,8 +2,9 @@
 import cors from 'cors';
 import express from 'express';
 import type { Pool } from 'pg';
-import { apiNotFoundHandler, createErrorHandler } from './http/errors.js';
+import { apiNotFoundHandler, createErrorHandler, describeError } from './http/errors.js';
 import { createAiStatusRouter } from './http/ai.js';
+import { createHostGuard, securityHeaders } from './http/host-guard.js';
 import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
 import { createAssistantRouter } from './routes/assistant.js';
 import { createExplorerRouter } from './routes/explorer.js';
@@ -24,12 +25,29 @@ interface AppOptions {
     graphStatementTimeoutMs?: number;
     /** AI answers; null (the default) keeps every AI feature disabled. */
     ai?: AiRuntime | null;
+    /** Host names accepted besides loopback (CODEATLAS_ALLOWED_HOSTS). */
+    allowedHosts?: string[];
+    /** Per-statement timeout for explorer reads (tests lower it). */
+    statementTimeoutMs?: number;
 }
 
-export function createApp({ pool, identity = null, onIngestionQueued, log = console, graphStatementTimeoutMs, ai = null }: AppOptions) {
+export function createApp({
+    pool,
+    identity = null,
+    onIngestionQueued,
+    log = console,
+    graphStatementTimeoutMs,
+    ai = null,
+    allowedHosts = [],
+    statementTimeoutMs,
+}: AppOptions) {
     const app = express();
+    app.disable('x-powered-by');
     const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
 
+    // Before anything else: reject unknown Host names (DNS rebinding).
+    app.use(createHostGuard(allowedHosts));
+    app.use(securityHeaders);
     app.use(cors({ origin: webOrigin }));
     app.use(express.json({ limit: '1mb' }));
 
@@ -55,7 +73,7 @@ export function createApp({ pool, identity = null, onIngestionQueued, log = cons
                 database: result.rows[0].database,
             });
         } catch (error) {
-            console.error('Database health check failed:', error);
+            console.error('Database health check failed:', describeError(error));
 
             response.status(503).json({
                 status: 'error',
@@ -79,7 +97,7 @@ export function createApp({ pool, identity = null, onIngestionQueued, log = cons
         '/api/v1',
         createIdentityMiddleware(pool, identity),
         createRepositoryRouter({ pool, onIngestionQueued }),
-        createExplorerRouter({ pool, log, graphStatementTimeoutMs }),
+        createExplorerRouter({ pool, log, graphStatementTimeoutMs, statementTimeoutMs }),
         createAssistantRouter({ pool, ai, log })
     );
 

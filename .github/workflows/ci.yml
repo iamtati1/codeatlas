@@ -52,6 +52,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Audit dependencies (high and critical)
+        run: npm audit --audit-level=high
+
       - name: Run TypeScript checks
         run: npm run typecheck
 

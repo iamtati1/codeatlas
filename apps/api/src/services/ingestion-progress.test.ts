@@ -192,7 +192,7 @@ describe('ProgressRecorder', () => {
         await recorder.flush();
 
         expect(recorder.writeFailures).toBe(1);
-        expect(log.error).toHaveBeenCalledWith('Failed to record ingestion progress for job job-1:', expect.any(Error));
+        expect(log.error).toHaveBeenCalledWith('Failed to record ingestion progress for job job-1:', 'Error: database unavailable');
         expect(landed).toEqual([
             { phase: 'persisting', progress: {}, repositoryId: 'repo-1', analysisRunId: 'run-1' },
         ]);

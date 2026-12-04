@@ -57,14 +57,16 @@ A job looks like this:
 - **Running.** `services/ingestion-runner.ts` runs inside the API process.
   - It claims the oldest queued job with `FOR UPDATE SKIP LOCKED`.
   - It runs one job at a time, which protects GitHub's rate limit and keeps event-loop contention low.
-  - It polls every 2 seconds, and a new request wakes it immediately.
+  - It polls every 2 seconds, and a new request wakes it immediately. A wake or a stop that arrives while a claim is in flight is remembered, so a job queued at that moment is not left waiting for the next poll, and shutdown does not wait a full poll interval.
 - **Progress writes.** `services/ingestion-progress.ts` turns the synchronous `onProgress` callback into ordered, non-blocking database writes:
   - At most one write is in flight and one is pending; newer state is merged into the pending write.
   - `run_created` and phase changes are always written.
   - File counts are written at most once per second, plus the final count.
   - A failed progress write is logged and counted in `progress.writeFailures`, and later writes continue.
 - **Finishing a job.** Pending writes are flushed before the final status is written. The final write takes the repository and run ids from memory, so they are recorded even if an earlier progress write failed.
-- **If the final status write fails,** the job stays `running`. Restart recovery then marks it failed; it is never reported as succeeded.
+- **If the final status write fails,** it is retried after 0.25, 1 and 4 seconds, since a transient database error would otherwise leave the job `running` (and the web app polling it) until a restart. If every attempt fails, the job stays `running`, and restart recovery marks it failed; it is never reported as succeeded.
+- **Database connections.** The pool (`database/pool.ts`) has an `error` listener: when PostgreSQL closes an idle connection (a restart, an administrator, a network drop), the broken connection is discarded and logged, and the next query opens a new one. Without the listener, Node treats that event as an uncaught exception and the API process exits.
+- **Logs.** Runner, ingestion, pool and shutdown errors are logged as the error name, code and a short single-line message, like unhandled API errors.
 
 ## Restarts
 
@@ -96,13 +98,14 @@ A second signal takes the forced path immediately.
 
 ## Web app
 
+- **`/`** (Overview) counts your repositories: total, analyzed, ingesting, and those whose latest ingestion failed. The top bar re-checks the API every 30 seconds and when the window regains focus.
 - **`/repositories`** lists your repositories and has a form that accepts `owner/name` or a GitHub URL. Queued and running jobs are shown with their phase and file counts, polled every 2 seconds. Active jobs reappear after a reload.
 - **`/repositories/:id`** shows the latest successful and latest runs, and offers **Re-ingest**.
 - The API URL comes from `VITE_API_URL` (default `http://localhost:4000`).
 
 ## Running it locally
 
-1. Apply every migration in `db/migrations/` in order (001–005) to your development database; on an existing database, apply only the ones not yet applied. Ingestion needs 004; the repository assistant routes need 005.
+1. Apply every migration in `db/migrations/` in order (001–006) to your development database; on an existing database, apply only the ones not yet applied. Ingestion needs 004; the repository assistant routes need 005; assistant code search (`/evidence` and answers) needs 006. Stop the API while applying 006 (it locks `code_chunks` while it fills the vectors).
 2. Set the three development identity variables in `.env`.
 3. Run `npm run dev`.
 
@@ -127,6 +130,14 @@ A failed ingestion is visible on the job, and the previous snapshot is kept.
 
 The API is local-first. It listens on `127.0.0.1` by default (`API_HOST`). Listening on another interface requires both `API_HOST` and `CODEATLAS_ALLOW_NETWORK=true`; startup fails otherwise. The development identity is not authentication, so only expose the API on a network you trust. All settings are validated at startup (`src/config.ts`); invalid settings stop the server with a message that never includes secret values.
 
+**Allowed host names.** Every request, health checks included, must carry a `Host` header naming `localhost`, `127.0.0.1` or `[::1]` (any port), or a name listed in `CODEATLAS_ALLOWED_HOSTS`; anything else gets `403 host_not_allowed`. This blocks DNS rebinding, where a web page on another site points its own host name at 127.0.0.1 to reach the local API. `CODEATLAS_ALLOW_NETWORK=true` requires `CODEATLAS_ALLOWED_HOSTS`: list the names or addresses clients use, comma-separated, without ports or wildcards.
+
+**Response headers.** The API sends `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`, and no `X-Powered-By`. Unexpected errors are logged as the error name, code and a short single-line message only, never the full error object or stack.
+
+**Web dev server.** `npm run dev` serves the web app on `localhost` only. To reach it from another device on a trusted network, run `npm run dev:lan -w @codeatlas/web` (binds `0.0.0.0`); the API then needs its own network settings above, and `WEB_ORIGIN` set to the web app's address.
+
+**Dependencies.** Web build tools are pinned to exact versions, and CI runs `npm audit --audit-level=high` after installing.
+
 ## Tests
 
 | Suite | Covers |
@@ -134,12 +145,15 @@ The API is local-first. It listens on `127.0.0.1` by default (`API_HOST`). Liste
 | `http/identity.test.ts` | All three identity conditions; 401 without an identity |
 | `database/migrations.integration.test.ts` | Migration 004 on existing data, constraints, rollback |
 | `services/ingestion-progress.test.ts` | Write ordering, merging, throttling, flush, failure handling |
-| `services/ingestion-jobs.integration.test.ts` | Job store, runner, restart recovery, graceful and timed-out shutdown, no use of a closed pool |
+| `services/ingestion-jobs.integration.test.ts` | Job store, runner, a wake or stop during an empty claim, final-status retries and give-up, restart recovery, graceful and timed-out shutdown, no use of a closed pool |
+| `database/pool.integration.test.ts` | The pool survives PostgreSQL terminating an idle connection, logs a bounded summary, and reconnects |
+| `http/errors.test.ts` | Request bodies over 1 MB (413) and unsupported encodings (415) are client errors, not logged 500s |
 | `routes/repositories.integration.test.ts` | Every route, validation, ownership (404 for other users), and one end-to-end ingestion through the API |
 | `services/repository-ingestion.test.ts` | `onProgress` event order and counts |
 | `services/github.test.ts` | Token and no-token requests, rate-limit waits, fail-fast, exhausted retries, timeouts, cancellation, no token in errors |
 | `services/github-ingestion.integration.test.ts` | No pool connection held during GitHub waits; a timed-out shutdown cancels the job's GitHub work |
-| `config.test.ts` | Localhost default, explicit network opt-in, configuration validation, AI disabled by default |
+| `config.test.ts` | Localhost default, explicit network opt-in with allowed host names, configuration validation, AI disabled by default |
+| `http/host-guard.test.ts` | Allowed and rejected Host names on every route (health included), configured names, security headers, bounded error logging |
 | `apps/web` (Vitest + jsdom) | Input parsing, API client errors, form, status polling, pages |
 
 The PostgreSQL suites need `TEST_DATABASE_URL` (see [CODE_INTELLIGENCE.md](CODE_INTELLIGENCE.md#tests)). CI provides it. The root `npm test` runs the API and web suites.

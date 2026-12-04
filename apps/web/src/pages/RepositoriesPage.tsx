@@ -6,6 +6,7 @@ import type { IngestionJob, Repository } from '../api/types';
 import { IngestionStatus, isActive } from '../components/IngestionStatus';
 import { IngestRepositoryForm } from '../components/IngestRepositoryForm';
 import { EmptyState, ErrorState, LoadingState } from '../components/states';
+import { useDocumentTitle } from '../lib/document-title';
 import { formatDateTime, runLabel } from '../lib/format';
 
 type Load<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { state: 'ready'; data: T };
@@ -13,6 +14,7 @@ type Load<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { sta
 export function RepositoriesPage({ pollIntervalMs }: { pollIntervalMs?: number }) {
   const [repositories, setRepositories] = useState<Load<Repository[]>>({ state: 'loading' });
   const [jobs, setJobs] = useState<IngestionJob[]>([]);
+  useDocumentTitle('Repositories');
 
   const load = useCallback(async () => {
     try {

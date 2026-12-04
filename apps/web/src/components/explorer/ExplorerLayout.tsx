@@ -1,8 +1,9 @@
 import { ArrowLeft } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { api, ApiError } from '../../api/client';
 import type { Repository } from '../../api/types';
+import { repositorySection, useDocumentTitle } from '../../lib/document-title';
 import { shortSha } from '../../lib/format';
 import { EmptyState, ErrorState, LoadingState } from '../states';
 import { RepositoryTabs } from './RepositoryTabs';
@@ -12,6 +13,8 @@ type Load = { state: 'loading' } | { state: 'error'; error: unknown } | { state:
 /** Back link, repository title, and section tabs shared by the Code and Symbols pages. */
 export function ExplorerLayout({ repositoryId, children }: { repositoryId: string; children: (repository: Repository) => ReactNode }) {
   const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const section = repositorySection(useLocation().pathname);
+  useDocumentTitle(load.state === 'ready' ? `${load.repository.fullName} · ${section}` : section);
 
   const fetchRepository = useCallback(() => {
     setLoad({ state: 'loading' });

@@ -12,6 +12,12 @@ export const SYMBOL_KINDS = ['function', 'class', 'interface', 'type', 'variable
 
 const PAGE_SIZE = 50;
 
+/** "50+ symbols matching “auth” (class)": what the list shows, for sighted and screen-reader users. */
+export function searchSummary(count: number, more: boolean, q: string, kind: string): string {
+  const noun = count === 1 && !more ? 'symbol' : 'symbols';
+  return `${count}${more ? '+' : ''} ${noun}${q ? ` matching “${q}”` : ''}${kind ? ` (${kind})` : ''}`;
+}
+
 type Load =
   | { state: 'loading' }
   | { state: 'error'; error: unknown }
@@ -135,10 +141,20 @@ export function RepositorySymbolsPage({ debounceMs = 250 }: { debounceMs?: numbe
           {load.state === 'loading' ? <LoadingState label="Searching…" /> : null}
           {load.state === 'error' ? <ExplorerError error={load.error} repositoryId={repositoryId} onRetry={() => setAttempt((value) => value + 1)} /> : null}
           {load.state === 'ready' && load.symbols.length === 0 ? (
-            <EmptyState title={q.trim() || kind ? 'No matching symbols' : 'No symbols in this repository'} />
+            q.trim() || kind ? (
+              <EmptyState title="No matching symbols">
+                Names match as case-insensitive substrings of the qualified name (for example <code>Router.handle</code>). Try a shorter part of the name
+                {kind ? ', or All kinds' : ''}.
+              </EmptyState>
+            ) : (
+              <EmptyState title="No symbols in this repository">Symbols come from analyzed JavaScript and TypeScript files.</EmptyState>
+            )
           ) : null}
           {load.state === 'ready' && load.symbols.length > 0 ? (
             <>
+              <p className="search-summary" role="status">
+                {searchSummary(load.symbols.length, load.nextCursor !== null, q.trim(), kind)}
+              </p>
               <ul className="symbol-list search-results" aria-label="Symbols">
                 {load.symbols.map((symbol, index) => (
                   <li key={`${index}:${symbol.path}:${symbol.qualifiedName}`}>

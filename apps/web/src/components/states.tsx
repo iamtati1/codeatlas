@@ -1,6 +1,6 @@
 import { AlertTriangle, Inbox, Loader2 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { ApiError } from '../api/client';
+import { API_URL, ApiError } from '../api/client';
 
 export function LoadingState({ label }: { label: string }) {
   return (
@@ -23,6 +23,9 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
 
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === 'network_error') {
+      return `Could not reach the CodeAtlas API at ${API_URL}. Check that it is running (npm run dev).`;
+    }
     if (error.code === 'unauthenticated') {
       return 'The API has no user identity configured. See "Development identity" in docs/INGESTION.md.';
     }

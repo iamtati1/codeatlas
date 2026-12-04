@@ -43,12 +43,31 @@ describe('loadServerConfig', () => {
         for (const host of ['0.0.0.0', '::', '192.168.1.20']) {
             expect(problemsOf({ ...BASE, API_HOST: host })[0]).toMatch(/CODEATLAS_ALLOW_NETWORK=true/);
         }
-        expect(loadServerConfig({ ...BASE, API_HOST: '0.0.0.0', CODEATLAS_ALLOW_NETWORK: 'true' })).toMatchObject({
+        const network = { ...BASE, CODEATLAS_ALLOW_NETWORK: 'true', CODEATLAS_ALLOWED_HOSTS: 'codeatlas.lan' };
+        expect(loadServerConfig({ ...network, API_HOST: '0.0.0.0' })).toMatchObject({
             host: '0.0.0.0',
             allowNetwork: true,
         });
         // The flag alone does not change the host.
-        expect(loadServerConfig({ ...BASE, CODEATLAS_ALLOW_NETWORK: 'true' }).host).toBe('127.0.0.1');
+        expect(loadServerConfig(network).host).toBe('127.0.0.1');
+    });
+
+    it('accepts only loopback Host names by default; network mode must name its host names', () => {
+        expect(loadServerConfig(BASE).allowedHosts).toEqual([]);
+        expect(
+            loadServerConfig({ ...BASE, CODEATLAS_ALLOWED_HOSTS: ' CodeAtlas.LAN, 192.168.1.20 ,,[fe80::1] ' }).allowedHosts
+        ).toEqual(['codeatlas.lan', '192.168.1.20', '[fe80::1]']);
+
+        expect(problemsOf({ ...BASE, API_HOST: '0.0.0.0', CODEATLAS_ALLOW_NETWORK: 'true' })).toEqual([
+            expect.stringMatching(/CODEATLAS_ALLOW_NETWORK=true also needs CODEATLAS_ALLOWED_HOSTS/),
+        ]);
+        expect(problemsOf({ ...BASE, CODEATLAS_ALLOW_NETWORK: 'true', CODEATLAS_ALLOWED_HOSTS: ' , ' })).toHaveLength(1);
+
+        for (const invalid of ['*.example.com', 'http://codeatlas.lan', 'codeatlas.lan:4000', 'a b', '-bad.lan', 'evil/x']) {
+            const problems = problemsOf({ ...BASE, CODEATLAS_ALLOWED_HOSTS: invalid });
+            expect(problems, invalid).toHaveLength(1);
+            expect(problems[0]).toMatch(/CODEATLAS_ALLOWED_HOSTS contains an invalid host name/);
+        }
     });
 
     it('validates numbers, flags and the database URL, reporting every problem', () => {

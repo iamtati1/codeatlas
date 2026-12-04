@@ -1,6 +1,7 @@
 import { ArrowLeft, ExternalLink, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { useDocumentTitle } from '../lib/document-title';
 import { api, ApiError, inProgressJobId } from '../api/client';
 import type { IngestionJob, Repository } from '../api/types';
 import { RepositoryTabs } from '../components/explorer/RepositoryTabs';
@@ -16,6 +17,7 @@ export function RepositoryPage({ pollIntervalMs }: { pollIntervalMs?: number }) 
   const [job, setJob] = useState<IngestionJob | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [queuing, setQueuing] = useState(false);
+  useDocumentTitle(load.state === 'ready' ? `${load.repository.fullName} · Overview` : 'Repository');
 
   const fetchRepository = useCallback(async () => {
     try {

@@ -279,6 +279,123 @@ describe.skipIf(!TEST_DATABASE_URL)('ingestion jobs (PostgreSQL)', () => {
             await runner.stop();
         });
 
+        it('does not lose a wake() that arrives while an empty claim is in flight', async () => {
+            await clearActiveJobs();
+            const owner = await createUser();
+            const claimDone = gate();
+            const claimHeld = gate();
+            let held = false;
+            const pool = {
+                query: async (...args: unknown[]) => {
+                    const result = await (schema.pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                    if (!held && String(args[0]).includes('FOR UPDATE SKIP LOCKED')) {
+                        // The first claim has already found nothing; hold its result.
+                        held = true;
+                        claimDone.open();
+                        await claimHeld.opened;
+                    }
+                    return result;
+                },
+                connect: schema.pool.connect.bind(schema.pool),
+            } as unknown as Pool;
+            const runner = createIngestionRunner({ pool, ingest: fakeIngest(), pollIntervalMs: 60_000, log: quietLog() });
+
+            runner.start();
+            await claimDone.opened;
+            const job = await enqueueIngestion(schema.pool, { ownerUserId: owner, owner: 'wake', repo: 'race' });
+            runner.wake();
+            claimHeld.open();
+
+            await waitFor(async () => (await jobRow(job.id)).status === 'succeeded', 2_000);
+            await runner.stop();
+        });
+
+        it('stops promptly when stop() arrives while an empty claim is in flight', async () => {
+            await clearActiveJobs();
+            const claimDone = gate();
+            const claimHeld = gate();
+            let held = false;
+            const pool = {
+                query: async (...args: unknown[]) => {
+                    const result = await (schema.pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                    if (!held && String(args[0]).includes('FOR UPDATE SKIP LOCKED')) {
+                        held = true;
+                        claimDone.open();
+                        await claimHeld.opened;
+                    }
+                    return result;
+                },
+                connect: schema.pool.connect.bind(schema.pool),
+            } as unknown as Pool;
+            const runner = createIngestionRunner({ pool, ingest: fakeIngest(), pollIntervalMs: 60_000, log: quietLog() });
+
+            runner.start();
+            await claimDone.opened;
+            const stopped = runner.stop({ timeoutMs: 10_000 });
+            claimHeld.open();
+
+            const started = Date.now();
+            expect(await stopped).toEqual({ outcome: 'idle', activeJobId: null });
+            expect(Date.now() - started).toBeLessThan(1_000);
+        });
+
+        it('retries a failed final status write instead of leaving the job running', async () => {
+            await clearActiveJobs();
+            const owner = await createUser();
+            const job = await enqueueIngestion(schema.pool, { ownerUserId: owner, owner: 'final', repo: 'retry' });
+            let failuresLeft = 2;
+            const pool = {
+                query: async (...args: unknown[]) => {
+                    if (failuresLeft > 0 && String(args[0]).includes("SET status = 'succeeded'")) {
+                        failuresLeft--;
+                        throw Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+                    }
+                    return (schema.pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                },
+                connect: schema.pool.connect.bind(schema.pool),
+            } as unknown as Pool;
+            const log = quietLog();
+            const runner = createIngestionRunner({ pool, ingest: fakeIngest(), pollIntervalMs: 10, finalStatusRetryDelaysMs: [5, 5], log });
+
+            runner.start();
+            await waitFor(async () => (await jobRow(job.id)).status === 'succeeded');
+            await runner.stop();
+
+            expect(failuresLeft).toBe(0);
+            expect(log.warn).toHaveBeenCalledTimes(2);
+            expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(job.id), 'Error [ECONNRESET]: connection reset');
+            expect(log.error).not.toHaveBeenCalled();
+        });
+
+        it('gives up after the last retry and leaves the job for restart recovery', async () => {
+            await clearActiveJobs();
+            const owner = await createUser();
+            const job = await enqueueIngestion(schema.pool, { ownerUserId: owner, owner: 'final', repo: 'never' });
+            const pool = {
+                query: async (...args: unknown[]) => {
+                    if (String(args[0]).includes("SET status = 'succeeded'")) throw new Error('database unavailable');
+                    return (schema.pool.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                },
+                connect: schema.pool.connect.bind(schema.pool),
+            } as unknown as Pool;
+            const log = quietLog();
+            const runner = createIngestionRunner({ pool, ingest: fakeIngest(), pollIntervalMs: 10, finalStatusRetryDelaysMs: [5], log });
+
+            runner.start();
+            await waitFor(async () => log.error.mock.calls.length > 0);
+            await runner.stop();
+
+            expect(log.error).toHaveBeenCalledWith(
+                expect.stringContaining(`ingestion job ${job.id} after 2 attempts`),
+                'Error: database unavailable'
+            );
+            expect((await jobRow(job.id)).status).toBe('running');
+            const { recoverInterruptedJobs } = await import('./ingestion-jobs.js');
+            const recovered = await recoverInterruptedJobs(schema.pool);
+            expect(recovered.jobs).toContain(job.id);
+            expect((await jobRow(job.id)).status).toBe('failed');
+        });
+
         it('keeps the run id when ingestion throws right after run_created, even with slow progress writes', async () => {
             await clearActiveJobs();
             const owner = await createUser();
@@ -331,7 +448,7 @@ describe.skipIf(!TEST_DATABASE_URL)('ingestion jobs (PostgreSQL)', () => {
             expect(row.progress).toMatchObject({ processed: 3, total: 3, downloaded: 3 });
             expect(log.error).toHaveBeenCalledWith(
                 expect.stringContaining(`Failed to record ingestion progress for job ${job.id}`),
-                expect.any(Error)
+                'Error: progress table locked'
             );
         });
     });

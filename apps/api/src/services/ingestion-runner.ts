@@ -9,6 +9,7 @@ import {
     type IngestionJob,
     type JobProgressState,
 } from './ingestion-jobs.js';
+import { describeError } from '../http/errors.js';
 import { ProgressRecorder } from './ingestion-progress.js';
 import { ingestRepository, type IngestionProgressEvent } from './repository-ingestion.js';
 
@@ -28,6 +29,12 @@ export interface IngestionRunnerOptions {
     /** Progress writer (injectable for tests). */
     writeProgress?: (pool: Pool, jobId: string, state: JobProgressState) => Promise<void>;
     log?: Pick<Console, 'info' | 'warn' | 'error'>;
+    /**
+     * Waits between attempts to record a job's final status. A transient
+     * database error would otherwise leave the job `running` (and the UI
+     * polling it) until the next restart.
+     */
+    finalStatusRetryDelaysMs?: readonly number[];
 }
 
 export type RunnerStopOutcome = 'idle' | 'drained' | 'timed_out';
@@ -63,6 +70,7 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
         progressThrottleMs = 1_000,
         writeProgress = recordJobProgress,
         log = console,
+        finalStatusRetryDelaysMs = [250, 1_000, 4_000],
     } = options;
 
     let started = false;
@@ -70,9 +78,21 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
     let activeJobId: string | null = null;
     let loopPromise: Promise<void> = Promise.resolve();
     let wakeUp: (() => void) | null = null;
+    // Set by wake() at any time, including while a claim is in flight, so a
+    // job queued during an empty claim is not left waiting a full poll.
+    let wakePending = false;
 
     const sleep = (ms: number) =>
         new Promise<void>((resolve) => {
+            // A stop() or wake() that arrived while a claim was in flight had
+            // no sleep to interrupt; honour it now instead of sleeping a full
+            // poll interval (which made stop() wait that long).
+            if (stopping || wakePending) {
+                wakePending = false;
+                resolve();
+                return;
+            }
+
             const timer = setTimeout(done, ms);
 
             function done() {
@@ -123,36 +143,51 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
             analysisRunId: result?.analysisRunId ?? state.analysisRunId,
         };
 
-        try {
-            if (failure === null) {
-                await completeJob(pool, job.id, finalState);
-            } else {
-                await failJob(pool, job.id, {
-                    ...finalState,
-                    errorSummary: failure instanceof Error ? failure.message : String(failure),
-                });
+        const writeFinalStatus = () =>
+            failure === null
+                ? completeJob(pool, job.id, finalState)
+                : failJob(pool, job.id, {
+                      ...finalState,
+                      errorSummary: failure instanceof Error ? failure.message : String(failure),
+                  });
+
+        for (let attempt = 0; ; attempt++) {
+            try {
+                await writeFinalStatus();
+                return;
+            } catch (error) {
+                const delay = finalStatusRetryDelaysMs[attempt];
+                if (delay === undefined) {
+                    // The job stays `running`; restart recovery will mark it
+                    // failed. It is never reported as succeeded without this write.
+                    log.error(
+                        `Failed to record the final status of ingestion job ${job.id} after ${attempt + 1} attempts:`,
+                        describeError(error)
+                    );
+                    return;
+                }
+                log.warn(`Retrying the final status write for ingestion job ${job.id}:`, describeError(error));
+                await new Promise((resolve) => setTimeout(resolve, delay));
             }
-        } catch (error) {
-            // The job stays `running`; restart recovery will mark it failed.
-            // It is never reported as succeeded without this write.
-            log.error(`Failed to record the final status of ingestion job ${job.id}:`, error);
         }
     }
 
     async function loop(): Promise<void> {
         while (!stopping) {
             let job: IngestionJob | null = null;
+            // Any wake() from here on may concern a job this claim cannot see.
+            wakePending = false;
 
             try {
                 job = await claimNextJob(pool);
             } catch (error) {
-                log.error('Failed to claim an ingestion job:', error);
+                log.error('Failed to claim an ingestion job:', describeError(error));
             }
 
             if (job && stopping) {
                 // Claimed while shutting down: hand it back untouched.
                 await releaseJob(pool, job.id).catch((error) =>
-                    log.error(`Failed to release ingestion job ${job!.id}:`, error)
+                    log.error(`Failed to release ingestion job ${job!.id}:`, describeError(error))
                 );
                 break;
             }
@@ -180,11 +215,12 @@ export function createIngestionRunner(options: IngestionRunnerOptions): Ingestio
 
             started = true;
             loopPromise = loop().catch((error) => {
-                log.error('Ingestion runner stopped unexpectedly:', error);
+                log.error('Ingestion runner stopped unexpectedly:', describeError(error));
             });
         },
 
         wake() {
+            wakePending = true;
             wakeUp?.();
         },
 

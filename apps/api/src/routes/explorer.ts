@@ -50,34 +50,62 @@ const symbolQuery = z.object({
  */
 /** Default per-statement limit for dependency graph reads. */
 export const GRAPH_STATEMENT_TIMEOUT_MS = 5_000;
+/** Bound for every other explorer read (tree, file, symbols, search, …). */
+export const EXPLORER_STATEMENT_TIMEOUT_MS = 5_000;
+
+const QUERY_CANCELED = '57014';
 
 interface ExplorerRouterOptions {
     pool: Pool;
     log?: Pick<Console, 'error'>;
     /** Per-statement timeout for dependency graph reads. */
     graphStatementTimeoutMs?: number;
+    statementTimeoutMs?: number;
 }
 
 export function createExplorerRouter({
     pool,
     log = console,
     graphStatementTimeoutMs = GRAPH_STATEMENT_TIMEOUT_MS,
+    statementTimeoutMs = EXPLORER_STATEMENT_TIMEOUT_MS,
 }: ExplorerRouterOptions): Router {
     const router = Router();
 
     router.use(requireUser);
 
-    function withExplorer<T>(
+    /**
+     * One pinned snapshot read with a statement timeout, so a slow query
+     * cannot hold a pooled connection indefinitely.
+     */
+    function readSnapshot<T>(
+        repositoryIdParam: unknown,
+        ownerUserId: string,
+        timeoutMs: number,
+        work: (client: PoolClient, context: ExplorerContext) => Promise<T>
+    ) {
+        const repositoryId = idOrNotFound(repositoryIdParam, 'repository_not_found', 'Repository not found.');
+        const timeout = Math.max(1, Math.floor(timeoutMs));
+
+        return withReadSnapshot(pool, async (client) => {
+            await client.query(`SET LOCAL statement_timeout = ${timeout}`);
+            const context = await resolveExplorerContext(client, repositoryId, ownerUserId);
+            return { snapshot: context.snapshot, ...(await work(client, context)) };
+        });
+    }
+
+    async function withExplorer<T>(
         repositoryIdParam: unknown,
         ownerUserId: string,
         work: (client: PoolClient, context: ExplorerContext) => Promise<T>
     ) {
-        const repositoryId = idOrNotFound(repositoryIdParam, 'repository_not_found', 'Repository not found.');
-
-        return withReadSnapshot(pool, async (client) => {
-            const context = await resolveExplorerContext(client, repositoryId, ownerUserId);
-            return { snapshot: context.snapshot, ...(await work(client, context)) };
-        });
+        try {
+            return await readSnapshot(repositoryIdParam, ownerUserId, statementTimeoutMs, work);
+        } catch (error) {
+            if ((error as { code?: unknown }).code === QUERY_CANCELED) {
+                throw new HttpError(503, 'query_timeout', 'This request took too long to load. Try again, or narrow it.');
+            }
+            throw error;
+        }
     }
 
     router.get(
@@ -152,14 +180,12 @@ export function createExplorerRouter({
         ownerUserId: string,
         load: (client: PoolClient, context: ExplorerContext) => Promise<T>
     ) {
-        const timeout = Math.max(1, Math.floor(graphStatementTimeoutMs));
         try {
-            return await withExplorer(repositoryIdParam, ownerUserId, async (client, context) => {
-                await client.query(`SET LOCAL statement_timeout = ${timeout}`);
-                return { raw: await load(client, context) };
-            });
+            return await readSnapshot(repositoryIdParam, ownerUserId, graphStatementTimeoutMs, async (client, context) => ({
+                raw: await load(client, context),
+            }));
         } catch (error) {
-            if ((error as { code?: unknown }).code === '57014') {
+            if ((error as { code?: unknown }).code === QUERY_CANCELED) {
                 throw new HttpError(503, 'graph_timeout', 'The dependency graph took too long to load. Try again, or focus on one file.');
             }
             throw error;

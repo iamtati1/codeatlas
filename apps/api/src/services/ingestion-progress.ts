@@ -1,4 +1,5 @@
 
+import { describeError } from '../http/errors.js';
 import type { IngestionProgressEvent } from './repository-ingestion.js';
 import type { JobProgressState } from './ingestion-jobs.js';
 
@@ -136,7 +137,7 @@ export class ProgressRecorder {
                 this.failures++;
                 this.log.error(
                     `Failed to record ingestion progress${this.options.jobId ? ` for job ${this.options.jobId}` : ''}:`,
-                    error
+                    describeError(error)
                 );
             }
         });

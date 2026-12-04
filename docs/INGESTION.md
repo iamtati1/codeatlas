@@ -105,7 +105,7 @@ A second signal takes the forced path immediately.
 
 ## Running it locally
 
-1. Apply every migration in `db/migrations/` in order (001–006) to your development database; on an existing database, apply only the ones not yet applied. Ingestion needs 004; the repository assistant routes need 005; assistant code search (`/evidence` and answers) needs 006. Stop the API while applying 006 (it locks `code_chunks` while it fills the vectors).
+1. With the API stopped, bring your development database up to date with `npm run migrate -w @codeatlas/api -- up` (a database migrated by hand before the runner existed must be adopted first; see `docs/MIGRATIONS.md`). Ingestion needs 004; the repository assistant routes need 005; assistant code search (`/evidence` and answers) needs 006.
 2. Set the three development identity variables in `.env`.
 3. Run `npm run dev`.
 

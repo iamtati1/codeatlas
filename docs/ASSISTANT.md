@@ -139,9 +139,9 @@ When the client disconnects, the provider request is aborted and the answer is s
 - **New table `message_citations`.**
 - **Reused from migration 001:** `conversations`, and the `messages` columns `content`, `model` and `token_usage`.
 
-Apply it after 001–004: `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/005_assistant_conversations.sql`.
+Apply it with the migration runner (`npm run migrate -w @codeatlas/api -- up`; see `docs/MIGRATIONS.md`).
 
-**Migration 006** (`006_code_chunk_search_vector.sql`) adds the stored code-search vectors described under Retrieval. Code search needs it. Apply it with the API stopped: it locks `code_chunks` while it fills the vectors (about 0.4 ms per chunk), in one transaction. Rollback: `rollback/006_code_chunk_search_vector.down.sql`. Revert the code first, since search reads the column.
+**Migration 006** (`006_code_chunk_search_vector.sql`) adds the stored code-search vectors described under Retrieval. Code search needs it. Apply it with the API stopped (`migrate up`): it locks `code_chunks` while it fills the vectors (about 0.4 ms per chunk), in one transaction. Rollback: `rollback/006_code_chunk_search_vector.down.sql`, run by hand as described in `docs/MIGRATIONS.md#manual-rollback`. Revert the code first, since search reads the column.
 
 ## Enabling OpenAI
 

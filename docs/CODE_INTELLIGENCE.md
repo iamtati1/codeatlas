@@ -108,22 +108,16 @@ Each file is counted at most once. When a repository has no previous successful 
 | Previous results | Never modified by a later run. A failed run leaves the previous successful run as the latest valid snapshot. |
 | Duplicate symbol keys | Dropped before insert and counted in `stats.analysis.duplicateSymbolsDropped`, so one unexpected duplicate cannot abort a run. |
 
-**Event loop.** Analysis is synchronous per file, but bounded by the 2 s parse timeout and the 5,000-symbol limit. Network downloads between files yield to the event loop. Ingestion has no HTTP trigger or job runner yet. When one is added, run ingestion in the background (or move analysis to a worker thread) rather than inside a request.
+**Event loop.** Analysis is synchronous per file, but bounded by the 2 s parse timeout and the 5,000-symbol limit. Network downloads between files yield to the event loop. Ingestion runs in the background ingestion runner, never inside an HTTP request (`docs/INGESTION.md`).
 
 **Truncated trees.** When GitHub returns a truncated tree, files missing from it are neither deleted nor copied forward, so that run's snapshot omits their chunks and analysis. They still count as resolution targets. The next complete run re-analyzes them (`filesMissingFromSnapshot`).
 
 ## Database setup
 
-Apply migrations in order to the target database:
+Apply every migration in `db/migrations/` in order (see "Database migrations" in `README.md`). This document's pipeline needs 002 and 003:
 
-```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_allow_pending_content_hashes.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_persistent_code_intelligence.sql
-```
-
-Migration 003 aborts, changing nothing, if any `symbols` row has no `analysis_run_id`.
-
-`db/migrations/rollback/003_persistent_code_intelligence.down.sql` reverts it. The rollback is **destructive** for data written after 003, so run it only with approval and a backup.
+- Migration 003 aborts, changing nothing, if any `symbols` row has no `analysis_run_id`.
+- `db/migrations/rollback/003_persistent_code_intelligence.down.sql` reverts it. The rollback is **destructive** for data written after 003, so run it only with approval and a backup.
 
 ## Tests
 
@@ -139,7 +133,7 @@ The PostgreSQL suites run only when `TEST_DATABASE_URL` points at a dedicated te
 ```bash
 createdb codeatlas_test
 psql -d codeatlas_test -c 'CREATE EXTENSION IF NOT EXISTS pgcrypto'
-TEST_DATABASE_URL=postgresql://localhost:5432/codeatlas_test npm test
+TEST_DATABASE_URL=postgresql://localhost:5432/codeatlas_test npm test -w @codeatlas/api -- --maxWorkers=4
 ```
 
 Without the variable, those suites are reported as skipped locally.

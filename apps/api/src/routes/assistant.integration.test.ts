@@ -15,6 +15,7 @@ const { ProviderError } = await import('../services/ai/provider.js');
 const { recoverInterruptedAnswers } = await import('../services/ai/conversations.js');
 const { pruneAnalysisRuns } = await import('../services/retention.js');
 const { sha256 } = await import('../services/retrieval/spans.js');
+const { createAiRuntime } = await import('../services/ai/runtime.js');
 
 const OWNER = 'assistant-owner@example.test';
 const STRANGER = 'assistant-stranger@example.test';
@@ -251,6 +252,87 @@ describe.skipIf(!TEST_DATABASE_URL)('repository assistant API (PostgreSQL)', () 
             } finally {
                 await new Promise((resolve) => server.close(resolve));
             }
+        });
+    });
+
+    describe('OpenAI provider (mocked HTTP)', () => {
+        const KEY = 'sk-test-OPENAIKEY0123456789';
+
+        /** The full app with the real OpenAI adapter and SDK; only fetch is mocked. */
+        function appWithOpenAi(reply: (markers: string[]) => Response | string) {
+            const fetches: { url: string; body: any }[] = [];
+            const fetchMock = async (input: string | URL | Request, init: RequestInit = {}) => {
+                const body = JSON.parse(String(init.body));
+                fetches.push({ url: String(input), body });
+                const markers = [...String(body.messages[1].content).matchAll(/marker="\[E:([a-z0-9]+)\]"/g)].map((match) => match[1]!);
+                const result = reply(markers);
+                if (result instanceof Response) return result;
+                const lines = result
+                    .match(/.{1,9}/gs)!
+                    .map((piece) => `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'gpt-5.4-mini', choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] })}\n\n`);
+                return new Response(`${lines.join('')}data: [DONE]\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+            const errors: unknown[][] = [];
+            const ai = createAiRuntime(
+                { provider: 'openai', timeoutMs: 10_000, openai: { apiKey: KEY, model: 'gpt-5.4-mini' } },
+                { fetch: fetchMock as unknown as typeof fetch }
+            );
+            const app = createApp({ pool: schema.pool, identity: { email: OWNER }, log: { error: (...args: unknown[]) => errors.push(args) }, ai });
+            return { app, fetches, errors };
+        }
+
+        it('reports OpenAI as enabled without exposing the key', async () => {
+            const { app } = appWithOpenAi(() => 'unused');
+            const response = await request(app).get('/api/v1/ai/status');
+            expect(response.body).toEqual({ enabled: true, provider: 'openai', reason: null });
+            expect(JSON.stringify(response.body)).not.toContain(KEY);
+        });
+
+        it('streams a grounded answer and keeps only citations for evidence it supplied', async () => {
+            const { app, fetches } = appWithOpenAi((markers) => `Sessions are created in session.ts [E:${markers[0]}]. Made up [E:zzzzzz]. Also src/secret.ts line 1.`);
+            const conversationId = await newConversation(app);
+            const { response, events } = await ask(app, conversationId, 'How does authentication work?');
+
+            expect(response.status).toBe(200);
+            expect(fetches).toHaveLength(1);
+            expect(fetches[0]!.url).toBe('https://api.openai.com/v1/chat/completions');
+            expect(events.map((event) => event.event).filter((name) => name !== 'delta')).toEqual(['start', 'citations', 'done']);
+            expect(events.filter((event) => event.event === 'delta').length).toBeGreaterThan(3);
+
+            const done = events.at(-1)!.data;
+            // Unknown markers are removed while streaming, before validation, so none count as rejected.
+            expect(done).toMatchObject({ status: 'complete', rejectedCitations: 0 });
+            expect(done.content).toBe('Sessions are created in session.ts [[cite:1]]. Made up . Also src/secret.ts line 1.');
+            const citations = events.at(-2)!.data.citations;
+            expect(citations).toHaveLength(1);
+            expect(citations[0]).toMatchObject({ ordinal: 1, path: 'src/auth/session.ts', analysisRunId: events[0]!.data.snapshot.runId });
+
+            const saved = (await detail(conversationId)).messages.at(-1);
+            expect(saved).toMatchObject({ status: 'complete', citations: [{ path: 'src/auth/session.ts', verified: true }] });
+        });
+
+        it('answers "insufficient evidence" without calling OpenAI', async () => {
+            const { app, fetches } = appWithOpenAi(() => 'should not be called');
+            const conversationId = await newConversation(app);
+            const { events } = await ask(app, conversationId, 'How is the weather today?');
+            expect(fetches).toHaveLength(0);
+            expect(events.at(-1)!.data).toMatchObject({ status: 'insufficient_evidence' });
+        });
+
+        it('turns an OpenAI API error into a safe streamed error and a failed answer', async () => {
+            const { app, errors } = appWithOpenAi(
+                () =>
+                    new Response(JSON.stringify({ error: { message: `Incorrect API key provided: ${KEY}`, type: 'invalid_request_error', code: 'invalid_api_key' } }), {
+                        status: 401,
+                        headers: { 'content-type': 'application/json' },
+                    })
+            );
+            const conversationId = await newConversation(app);
+            const { response, events } = await ask(app, conversationId, 'How does authentication work?');
+            expect(events.at(-1)).toEqual({ event: 'error', data: { code: 'unavailable', message: 'The AI provider is unavailable.' } });
+            expect((await detail(conversationId)).messages.at(-1)).toMatchObject({ status: 'failed', errorCode: 'unavailable', citations: [] });
+            expect(String(response.body)).not.toContain(KEY);
+            expect(JSON.stringify(errors)).not.toContain(KEY);
         });
     });
 

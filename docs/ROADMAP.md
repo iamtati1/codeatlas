@@ -1,57 +1,39 @@
 # Roadmap
 
-`[x]` done · `[~]` partly done (the note says what remains) · `[ ]` planned
+## Done (the MVP)
 
-The work delivered as **Milestone 3: Persistent Code Intelligence** (Phases 1–4, below) covers items from M2 and M3 of this roadmap.
+**Foundation**
+- Monorepo (API and web), PostgreSQL schema with SQL migrations, CI running the dependency audit, typecheck, tests against PostgreSQL and the production build.
 
-## Delivered: Milestone 3 — Persistent Code Intelligence
-- [x] Phase 1 — Ingestion foundation: background ingestion jobs with progress, restart recovery, graceful shutdown, and a development identity seam (`docs/INGESTION.md`)
-- [x] Phase 2 — Repository explorer and repository-wide symbol search (`docs/EXPLORER.md`)
-- [x] Phase 3 — Dependency visualization: file neighborhoods, repository graph, cycles (`docs/DEPENDENCIES.md`)
-- [x] Phase 4 — Architecture overview (`docs/ARCHITECTURE_OVERVIEW.md`)
+**Repository ingestion and analysis** (`docs/INGESTION.md`, `docs/CODE_INTELLIGENCE.md`)
+- Public repositories added by `owner/name` or GitHub URL, with ownership checks on every route.
+- Background ingestion jobs with progress, restart recovery, graceful shutdown and bounded GitHub rate-limit handling; optional `GITHUB_TOKEN`.
+- Safe file filtering (size limit, binary detection, generated and minified files skipped), per-run snapshots, reuse of unchanged files.
+- Static TypeScript/JavaScript analysis with tree-sitter: symbols, imports and import resolution.
 
-## Delivered: Milestone 4 — Local-first repository Q&A (`docs/ASSISTANT.md`)
-- [x] Local-first defaults: localhost binding, validated configuration, AI disabled unless configured
-- [x] Optional GitHub token and bounded rate-limit handling
-- [x] Hybrid lexical and structural retrieval with symbol-aware spans
-- [x] Snapshot-bound conversations and citations (migration 005), staleness, run retention
-- [x] Provider interface, fake provider, streaming API and Assistant tab
+**Exploring a repository**
+- Code explorer and repository-wide symbol search (`docs/EXPLORER.md`).
+- Dependencies: file neighborhoods, a type-only filter, cycle detection, and a layered graph for repositories up to 500 files and 2,000 edges (`docs/DEPENDENCIES.md`).
+- Architecture overview (`docs/ARCHITECTURE_OVERVIEW.md`).
 
-## In progress: Milestone 5 — Hardening and polish
-- [x] Phase 1 — Local security: Host-name allowlist (DNS rebinding), security headers, bounded error logs, explorer statement timeout, localhost web dev server, pinned build tools and CI audit (`docs/INGESTION.md#network-binding`)
-- [x] Phase 2 — Reliability, performance and usability: pool error handling, final-status retries, a lost-wake fix in the runner, 413/415 body errors, batched ingestion writes, a full-text pre-filter (since replaced by stored vectors), and dashboard, navigation and search feedback improvements.
-- [x] Stored code-search vectors (migration 006): assistant code search reads a stored vector per chunk instead of building one per question (`docs/proposals/CHUNK_SEARCH_VECTOR.md`)
+**Assistant** (`docs/ASSISTANT.md`)
+- Deterministic lexical and structural retrieval over stored full-text vectors (migration 006), with symbol-aware spans and an insufficient-evidence check that skips the model.
+- Streaming answers with server-validated citations, pinned to one analysis run, with stale-citation detection and run retention.
+- Optional OpenAI provider (off by default) behind a provider interface; a fake provider and mocked OpenAI HTTP for tests.
 
-Not part of Milestone 4: a real AI provider adapter. No provider has been selected, so AI answers stay disabled until one is added (see `docs/ASSISTANT.md`).
+**Hardening**
+- Local-first defaults: localhost binding, `Host` allowlist (DNS rebinding), security headers, validated configuration, bounded error logs, query timeouts.
+- Reliability fixes: database pool errors, runner wake and stop races, retried final job status, batched ingestion writes.
+- Production build: `npm run build`, then `npm start` for the API and any static server for the web app (see `README.md`).
+- Migration runner (`docs/MIGRATIONS.md`): tracked, ordered, one transaction per migration, advisory-locked, with status, dry run, and explicit, verified adoption of databases migrated by hand.
 
-## M1 — Foundation
-- [x] Workspace scaffold and dark dashboard shell
-- [x] Initial API health endpoint
-- [x] Initial relational schema
-- [x] Architecture and data model documentation
-- [x] Create GitHub repository and push initial commit
-- [x] Add automated tests and CI
+## Possible next steps
 
-## M2 — Repository ingestion
-- [ ] GitHub App/OAuth connection (public repositories are fetched through the unauthenticated GitHub API)
-- [~] Repository selection and permission checks: public repositories are added by `owner/name` or GitHub URL, and every API route checks repository ownership. Private repositories and GitHub permission checks are not implemented.
-- [x] Safe file enumeration and filtering (size limit, binary detection; generated and minified files are skipped by the analyzer)
-- [x] Snapshot/version tracking (analysis runs; the latest successful run is the current snapshot)
+Not committed; in rough order of value for a hosted product:
 
-## M3 — Static analysis and graph
-- [x] TypeScript/JavaScript parser (tree-sitter; the only analyzed languages)
-- [x] File and symbol extraction
-- [x] Import/export resolution
-- [~] Interactive graph with filters and path exploration: focused file neighborhoods, a type-only filter, cycle detection, and a layered graph for small repositories are done. Path exploration between two files is not.
-
-## M4 — AI code assistant
-- [x] Chunking and retrieval: deterministic lexical and structural retrieval with symbol-aware spans over the stored 100-line chunks
-- [ ] Embeddings and vector search (deliberately deferred; only if measured recall needs it)
-- [~] Grounded responses with file/line citations: citations are validated on the server and snapshot-bound; no real model provider yet
-- [~] Prompt-injection and data isolation tests: prompt boundary, marker spoofing and conversation isolation are tested with a fake provider; no tests against a real model
-
-## M5 — Production readiness
-- [~] Observability, rate limits, background jobs: background ingestion jobs are done. Observability and rate limiting are not.
-- [ ] Security review, performance, accessibility
-- [ ] End-to-end tests and deployment
-- [ ] Production authentication (only a development identity seam exists)
+- Production authentication and GitHub OAuth/App connection (needed before any hosted or multi-user deployment), then private repositories.
+- Observability and API rate limiting.
+- Path exploration between two files in the dependency graph.
+- Analysis for languages beyond JavaScript and TypeScript.
+- Embeddings for retrieval, only if measured recall shows lexical retrieval is not enough.
+- Automated tests against a live model (today: fake provider and mocked OpenAI only).

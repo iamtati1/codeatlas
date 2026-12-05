@@ -7,9 +7,9 @@
  * supplies citation metadata: the server maps markers back to the evidence
  * it sent, and drops any marker it did not send.
  *
- * No real provider adapter exists yet. Tests use the fake provider in
- * test-support; production keeps AI disabled until an adapter is added and
- * configured (see config.ts).
+ * Adapters: OpenAI (openai-provider.ts), selected by CODEATLAS_AI_PROVIDER
+ * (see config.ts and runtime.ts). AI is disabled unless one is configured.
+ * Tests use the fake provider in test-support.
  */
 
 export interface EvidenceForModel {

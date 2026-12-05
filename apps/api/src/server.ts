@@ -9,6 +9,7 @@ import { ConfigError, loadServerConfig, type ServerConfig } from './config.js';
 import { loadDevelopmentIdentity } from './http/identity.js';
 import { listen } from './http/listen.js';
 import { recoverInterruptedAnswers } from './services/ai/conversations.js';
+import { createAiRuntime } from './services/ai/runtime.js';
 import { configureGitHub } from './services/github.js';
 import { recoverInterruptedJobs } from './services/ingestion-jobs.js';
 import { createIngestionRunner } from './services/ingestion-runner.js';
@@ -62,9 +63,8 @@ const app = createApp({
   identity: identity.enabled ? identity.identity : null,
   onIngestionQueued: () => runner.wake(),
   allowedHosts: config.allowedHosts,
-  // No provider adapter exists in this build, so AI stays disabled
-  // (config.ai.provider can only be null; see config.ts).
-  ai: null,
+  // null unless CODEATLAS_AI_PROVIDER selects a provider (see config.ts).
+  ai: createAiRuntime(config.ai),
 });
 
 runner.start();
@@ -77,7 +77,11 @@ if (config.allowNetwork) {
   console.warn('CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines. The development identity is not authentication.');
 }
 console.log(config.githubToken ? 'GitHub requests are authenticated with GITHUB_TOKEN.' : 'GitHub requests are unauthenticated (60 per hour). Set GITHUB_TOKEN for higher limits.');
-console.log(config.ai.provider ? `AI provider: ${config.ai.provider}.` : 'AI features are disabled (no provider configured).');
+console.log(
+  config.ai.openai
+    ? `AI provider: openai (model ${config.ai.openai.model}). Retrieved repository source is sent to OpenAI to answer questions.`
+    : 'AI features are disabled (no provider configured).'
+);
 
 const shutdown = createShutdownHandler({
   closeServer: () =>

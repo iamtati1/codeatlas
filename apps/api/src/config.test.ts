@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Server } from 'node:http';
-import { ConfigError, DEFAULT_HOST, isLoopbackHost, loadServerConfig } from './config.js';
+import { ConfigError, DEFAULT_HOST, DEFAULT_OPENAI_MODEL, isLoopbackHost, loadServerConfig } from './config.js';
 import { AI_DISABLED_MESSAGE, createAiStatusRouter, requireAi } from './http/ai.js';
 import { createErrorHandler } from './http/errors.js';
 import { listen } from './http/listen.js';
@@ -89,10 +89,51 @@ describe('loadServerConfig', () => {
         expect(JSON.stringify(problems)).not.toContain('s3cr3t');
     });
 
-    it('keeps AI disabled: no provider adapter exists, so any provider name is rejected', () => {
-        expect(loadServerConfig({ ...BASE, CODEATLAS_AI_PROVIDER: '' }).ai.provider).toBeNull();
-        expect(problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: 'fake' })[0]).toMatch(/includes no AI provider adapters/);
+    it('keeps AI disabled by default: unset, empty or "disabled"', () => {
+        for (const value of [undefined, '', 'disabled', ' Disabled ']) {
+            expect(loadServerConfig({ ...BASE, CODEATLAS_AI_PROVIDER: value }).ai).toEqual({ provider: null, timeoutMs: 60_000, openai: null });
+        }
+        // OpenAI settings are ignored while AI is disabled; no key is needed.
+        expect(loadServerConfig({ ...BASE, OPENAI_MODEL: 'not a model!' }).ai.openai).toBeNull();
         expect(problemsOf({ ...BASE, CODEATLAS_AI_TIMEOUT_MS: '10' })[0]).toMatch(/CODEATLAS_AI_TIMEOUT_MS/);
+    });
+
+    it('rejects providers that are not compiled in, without echoing the value or falling back', () => {
+        for (const value of ['fake', 'anthropic', 'sk-proj-pasted-into-the-wrong-variable']) {
+            const problems = problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: value, OPENAI_API_KEY: 'sk-test-0123456789abcdefghij' });
+            expect(problems).toEqual(['CODEATLAS_AI_PROVIDER is not an available provider. Available: openai; or "disabled" (the default) to keep AI off.']);
+            expect(JSON.stringify(problems)).not.toContain(value);
+        }
+    });
+
+    it('selects OpenAI with a key, using the default model unless OPENAI_MODEL is set', () => {
+        const key = 'sk-test-0123456789abcdefghij';
+        expect(loadServerConfig({ ...BASE, CODEATLAS_AI_PROVIDER: 'openai', OPENAI_API_KEY: key }).ai).toEqual({
+            provider: 'openai',
+            timeoutMs: 60_000,
+            openai: { apiKey: key, model: DEFAULT_OPENAI_MODEL },
+        });
+        expect(loadServerConfig({ ...BASE, CODEATLAS_AI_PROVIDER: ' OpenAI ', OPENAI_API_KEY: key, OPENAI_MODEL: ' gpt-5.4 ' }).ai.openai).toEqual({ apiKey: key, model: 'gpt-5.4' });
+        expect(loadServerConfig({ ...BASE, CODEATLAS_AI_PROVIDER: 'openai', OPENAI_API_KEY: key, OPENAI_MODEL: 'ft:gpt-5.4-mini:org:name:abc123' }).ai.openai?.model).toBe('ft:gpt-5.4-mini:org:name:abc123');
+        expect(DEFAULT_OPENAI_MODEL).toBe('gpt-5.4-mini');
+    });
+
+    it('fails clearly when OpenAI is selected without a key, without echoing secrets', () => {
+        expect(problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: 'openai' })).toEqual([
+            'CODEATLAS_AI_PROVIDER=openai needs OPENAI_API_KEY. Set it in .env, or set CODEATLAS_AI_PROVIDER=disabled.',
+        ]);
+        expect(problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: 'openai', OPENAI_API_KEY: '   ' })[0]).toMatch(/needs OPENAI_API_KEY/);
+
+        const malformed = 'sk-s3cr3t value with spaces';
+        const problems = problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: 'openai', OPENAI_API_KEY: malformed });
+        expect(problems).toEqual(['OPENAI_API_KEY is set but is not a valid OpenAI API key format.']);
+        expect(JSON.stringify(problems)).not.toContain('s3cr3t');
+    });
+
+    it('rejects an invalid OPENAI_MODEL', () => {
+        for (const model of ['gpt 5', '-gpt', 'gpt/../../x', 'x'.repeat(129)]) {
+            expect(problemsOf({ ...BASE, CODEATLAS_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'sk-test-0123456789abcdefghij', OPENAI_MODEL: model })[0]).toMatch(/OPENAI_MODEL must be/);
+        }
     });
 });
 

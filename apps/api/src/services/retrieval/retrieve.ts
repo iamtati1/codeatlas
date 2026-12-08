@@ -4,6 +4,7 @@ import { applyBudget, DEFAULT_BUDGET, orderEvidence, type ContextBudget } from '
 import { loadDependencyNeighbors } from './dependencies.js';
 import { loadDocumentationHits } from './documentation.js';
 import { loadCodeTextHits, loadPathHits, type ChunkHit } from './lexical.js';
+import { splitIdentifier } from './identifiers.js';
 import { normalizeQuestion, type NormalizedQuery } from './query.js';
 import { collectCandidates, rankFiles, type RankedFile } from './ranking.js';
 import { loadVerifiedSources } from './source.js';
@@ -65,6 +66,10 @@ export const RETRIEVAL_LIMITS = {
     maxExpandedFiles: 3,
     maxDocFiles: 2,
     minTopScore: 4,
+    /** Questions with at least this many distinct words of their own get the word-coverage check. */
+    coverageMinWords: 3,
+    /** …and are refused when no more than this many of those words appear in the matching source. */
+    coverageMaxMatchedToRefuse: 1,
 } as const;
 
 const DOC_SPAN_OPTIONS: SpanOptions = { maxSpanLines: 40, windowRadius: 15, headLines: 30 };
@@ -89,7 +94,73 @@ export function assessSufficiency(query: NormalizedQuery, evidence: readonly Evi
     if (top < RETRIEVAL_LIMITS.minTopScore) {
         return { sufficient: false, reason: 'The source matches were too weak to answer from.' };
     }
+    const words = questionWords(query);
+    if (words.length >= RETRIEVAL_LIMITS.coverageMinWords) {
+        const codeWords = wordsInEvidence(direct);
+        const matched = words.filter((word) => appearsIn(word, codeWords));
+        if (matched.length <= RETRIEVAL_LIMITS.coverageMaxMatchedToRefuse) {
+            const missing = words.filter((word) => !matched.includes(word));
+            return {
+                sufficient: false,
+                reason: `Most of the question's words do not appear in the matching source code: ${missing.slice(0, 8).join(', ')}.`,
+            };
+        }
+    }
     return { sufficient: true, reason: `${direct.length} matching source excerpt${direct.length === 1 ? '' : 's'} found.` };
+}
+
+/*
+ * Word coverage. A single common word ("match", "bread" in `Breadcrumbs`)
+ * can find source that scores well, even for an off-topic question. Measured
+ * on a 237-file repository, on-topic questions of three or more words had at
+ * least two of them in the matching source; off-topic ones that slipped
+ * through had at most one. The check is deliberately loose (prefix matching,
+ * light suffix stripping) so it only refuses questions the code barely
+ * touches; it cannot tell an off-topic question whose words do appear.
+ */
+const COVERAGE_SUFFIXES = ['ations', 'ation', 'ings', 'ing', 'ies', 'ed', 'es', 's'];
+
+function coverageStem(word: string): string {
+    for (const suffix of COVERAGE_SUFFIXES) {
+        if (word.length > suffix.length + 2 && word.endsWith(suffix)) return word.slice(0, -suffix.length);
+    }
+    return word;
+}
+
+/** The asker's own distinct words: concept-map expansions excluded, plural and singular counted once. */
+function questionWords(query: NormalizedQuery): string[] {
+    const expansions = new Set(query.expansions);
+    const words: string[] = [];
+    const stems = new Set<string>();
+    for (const term of query.terms) {
+        if (expansions.has(term)) continue;
+        const stem = coverageStem(term);
+        if (stems.has(stem)) continue;
+        stems.add(stem);
+        words.push(term);
+    }
+    return words;
+}
+
+/** Lower-case words in the evidence text and paths, with identifiers split (`claimNextJob` → claim, next, job). */
+function wordsInEvidence(evidence: readonly Evidence[]): Set<string> {
+    const words = new Set<string>();
+    for (const item of evidence) {
+        for (const token of `${item.path}\n${item.text}`.match(/[A-Za-z_$][A-Za-z0-9_$]*/g) ?? []) {
+            const parts = splitIdentifier(token);
+            for (const part of parts) words.add(part);
+            if (parts.length > 1) words.add(parts.join(''));
+        }
+    }
+    return words;
+}
+
+function appearsIn(word: string, codeWords: ReadonlySet<string>): boolean {
+    const stem = coverageStem(word);
+    if (codeWords.has(word) || codeWords.has(stem)) return true;
+    if (stem.length < 4) return false;
+    for (const codeWord of codeWords) if (codeWord.startsWith(stem)) return true;
+    return false;
 }
 
 function anchorsForRankedFile(file: RankedFile): SpanAnchor[] {

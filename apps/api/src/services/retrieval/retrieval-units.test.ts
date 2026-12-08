@@ -5,6 +5,7 @@ import { MAX_QUERY_TERMS, normalizeQuestion, tsqueryTerms } from './query.js';
 import { collectCandidates, isTestPath, pathTermsMatched, rankFiles } from './ranking.js';
 import { scoreSymbol, type SymbolHit } from './symbols.js';
 import { bestMatchingLine, deriveSpans, innermostSymbol, mergeSpans, type SpanSymbol } from './spans.js';
+import { assessSufficiency, type Evidence } from './retrieve.js';
 
 describe('identifier splitting', () => {
     it.each([
@@ -225,5 +226,64 @@ describe('budget', () => {
 
         const tiny = applyBudget([big], { maxEvidence: 5, maxPerFile: 5, maxChars: 40, maxDocs: 0, maxDocChars: 0, minTrimLines: 8 });
         expect(tiny).toMatchObject({ selected: [], dropped: 1 });
+    });
+});
+
+describe('sufficiency word coverage', () => {
+    const code = (path: string, text: string, score = 14): Evidence => ({
+        key: `${path}#L1-L${text.split('\n').length}`,
+        fileId: 'f',
+        path,
+        kind: 'code',
+        startLine: 1,
+        endLine: text.split('\n').length,
+        text,
+        textSha256: 'x',
+        fileSha256: 'y',
+        score,
+        reasons: ['text match'],
+        symbol: null,
+        truncated: false,
+        relation: 'match',
+    });
+    const assess = (question: string, evidence: Evidence[]) => assessSufficiency(normalizeQuestion(question), evidence);
+
+    it('refuses an off-topic question when only one common word matches the code', () => {
+        const result = assess('Who won the football match yesterday?', [
+            code('src/retrieval/symbols.ts', 'export function partMatches(name: string, term: string) {\n    return name.match(term);\n}'),
+        ]);
+        expect(result.sufficient).toBe(false);
+        expect(result.reason).toBe("Most of the question's words do not appear in the matching source code: won, football, yesterday.");
+    });
+
+    it('refuses when the only match is part of an unrelated identifier', () => {
+        const result = assess('How do I bake sourdough bread?', [code('src/components/Breadcrumbs.tsx', 'export function Breadcrumbs() {}')]);
+        expect(result.sufficient).toBe(false);
+        expect(result.reason).toMatch(/bake, sourdough/);
+    });
+
+    it('accepts an on-topic question whose words appear in the code, split from identifiers and stemmed', () => {
+        const result = assess('How are ingestion jobs claimed and recovered after a restart?', [
+            code(
+                'src/services/ingestion-jobs.ts',
+                '/** Startup recovery after a restart. */\nexport async function recoverInterruptedJobs() {}\nexport async function claimNextJob() {}'
+            ),
+        ]);
+        expect(result).toEqual({ sufficient: true, reason: '1 matching source excerpt found.' });
+    });
+
+    it('leaves short questions to the other rules: one missing word of two is normal', () => {
+        expect(assess('How are binary files detected?', [code('src/content.ts', 'export function isBinary(bytes: Uint8Array) {}')]).sufficient).toBe(true);
+    });
+
+    it('counts only the asker’s own words, so concept-map expansions cannot rescue an off-topic question', () => {
+        const query = normalizeQuestion('How do I parse sourdough bread?');
+        expect(query.expansions).toEqual(expect.arrayContaining(['parser', 'parsing']));
+        // Only "parse" (via `parser`/`parsing`) matches; sourdough and bread do not.
+        const result = assessSufficiency(query, [code('src/parser.ts', 'export function parser(source: string) {\n    return parsing(source);\n}')]);
+        expect(result).toEqual({
+            sufficient: false,
+            reason: "Most of the question's words do not appear in the matching source code: sourdough, bread.",
+        });
     });
 });

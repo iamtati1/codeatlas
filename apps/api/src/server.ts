@@ -10,6 +10,7 @@ import { loadDevelopmentIdentity } from './http/identity.js';
 import { listen } from './http/listen.js';
 import { recoverInterruptedAnswers } from './services/ai/conversations.js';
 import { createAiRuntime } from './services/ai/runtime.js';
+import { seedDemoRepositories } from './services/demo-seed.js';
 import { configureGitHub } from './services/github.js';
 import { recoverInterruptedJobs } from './services/ingestion-jobs.js';
 import { createIngestionRunner } from './services/ingestion-runner.js';
@@ -28,9 +29,23 @@ const pool = createDatabasePool({ connectionString: config.databaseUrl });
 
 configureGitHub({ token: config.githubToken });
 
-const identity = loadDevelopmentIdentity(process.env);
+// The public demo acts as one demo user behind the demo password; otherwise
+// the development identity seam applies (local development only).
+const identity: ReturnType<typeof loadDevelopmentIdentity> = config.demo
+  ? { enabled: true, identity: { email: config.demo.email } }
+  : loadDevelopmentIdentity(process.env);
 
-if (identity.enabled) {
+if (config.demo) {
+  console.warn(
+    'Password-protected demo enabled (AUTH_MODE=demo): everyone with the demo password shares one demo user. ' +
+      'This is NOT per-user authentication.'
+  );
+  console.log(
+    config.demo.ingestAllowlist.length > 0
+      ? `Demo ingestion is limited to: ${config.demo.ingestAllowlist.join(', ')}.`
+      : 'Demo ingestion is disabled (CODEATLAS_INGEST_ALLOWLIST is empty).'
+  );
+} else if (identity.enabled) {
   console.warn(
     `Development identity enabled for ${identity.identity.email}. ` +
       'This is NOT authentication and must never be used in production.'
@@ -65,7 +80,15 @@ const app = createApp({
   allowedHosts: config.allowedHosts,
   // null unless CODEATLAS_AI_PROVIDER selects a provider (see config.ts).
   ai: createAiRuntime(config.ai),
+  demo: config.demo,
+  trustProxy: config.trustProxy,
+  webDistDir: config.webDistDir,
 });
+
+if (config.demo?.seed) {
+  const queued = await seedDemoRepositories(pool, { email: config.demo.email, repositories: config.demo.ingestAllowlist });
+  if (queued.length > 0) console.log(`Demo seed: queued ingestion of ${queued.join(', ')}.`);
+}
 
 runner.start();
 
@@ -74,8 +97,13 @@ const bound = server.address();
 const boundHost = typeof bound === 'object' && bound ? bound.address : config.host;
 console.log(`CodeAtlas API listening on http://${boundHost.includes(':') ? `[${boundHost}]` : boundHost}:${config.port}`);
 if (config.allowNetwork) {
-  console.warn('CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines. The development identity is not authentication.');
+  console.warn(
+    config.demo
+      ? 'CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines; the demo password gates /api/v1.'
+      : 'CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines. The development identity is not authentication.'
+  );
 }
+if (config.webDistDir) console.log(`Serving the web app from ${config.webDistDir}.`);
 console.log(config.githubToken ? 'GitHub requests are authenticated with GITHUB_TOKEN.' : 'GitHub requests are unauthenticated (60 per hour). Set GITHUB_TOKEN for higher limits.');
 console.log(
   config.ai.openai

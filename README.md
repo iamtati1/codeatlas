@@ -231,7 +231,17 @@ npm start
 - **Web:** `apps/web/dist` is a static single-page app. `VITE_API_URL` is fixed at build time (default `http://localhost:4000`). Serve the folder with any static file server that falls back to `index.html` for unknown paths, or locally with `npm run preview -w @codeatlas/web` (Vite's preview server, http://localhost:4173).
 - **CORS:** set `WEB_ORIGIN` in `.env` to the exact origin the web app is served from (default `http://localhost:5173`; use `http://localhost:4173` for the preview server).
 
-**There is no production authentication.** Repository routes need the development identity, which works only with `NODE_ENV=development`; with `NODE_ENV=production` they return `401`. The production build is therefore for running CodeAtlas locally for one user, not for hosting it. Listening beyond localhost needs `CODEATLAS_ALLOW_NETWORK=true` and `CODEATLAS_ALLOWED_HOSTS` (see [`docs/INGESTION.md`](docs/INGESTION.md#network-binding)).
+**There is no production authentication.** Repository routes need the development identity, which works only with `NODE_ENV=development`; with `NODE_ENV=production` they return `401`. The production build is therefore for running CodeAtlas locally for one user, not for hosting it, with one exception: the password-protected demo mode below. Listening beyond localhost needs `CODEATLAS_ALLOW_NETWORK=true` and `CODEATLAS_ALLOWED_HOSTS` (see [`docs/INGESTION.md`](docs/INGESTION.md#network-binding)).
+
+## Hosted demo (Render)
+
+CodeAtlas can run as a **password-protected portfolio demo** on Render's free plan, deployed from [`render.yaml`](render.yaml). The setup is in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). In short:
+
+- **One web service** serves the API, the ingestion runner and the built web app on one origin, backed by a managed PostgreSQL database. The build runs the migrations.
+- **Demo mode** (`AUTH_MODE=demo`) puts every API route behind a shared demo password: an HttpOnly session cookie, with the password and keys only on the server. Ingestion is limited to `iamtati1/codeatlas`, assistant questions and sign-in attempts are rate limited, and a fresh database ingests `iamtati1/codeatlas` by itself. This is **not** per-user authentication: everyone with the password shares one demo user.
+- **Free-plan limits:** the service sleeps after 15 idle minutes (about a minute to wake), and Render deletes a free database after 30 days, after which the demo re-ingests itself on a new one.
+
+The deployed URL will be added here once the deployment has been tested.
 
 ## Database migrations
 
@@ -259,7 +269,7 @@ A 5–7 minute walkthrough, with the expected results at each step, is in [`docs
 
 - **JavaScript and TypeScript only** are analyzed. Other text files can be browsed and read but are not analyzed.
 - **Public GitHub repositories only.** No GitHub OAuth/App connection and no private repositories.
-- **No production authentication** (see above), no hosted deployment, and no rate limiting or observability.
+- **No production authentication** (see above). The hosted demo uses one shared demo password with in-memory rate limits; there are no per-person accounts and no observability.
 - **Retrieval is lexical and structural.** There are no embeddings, so questions work best when they use words that appear in the code or docs (for example function names); otherwise the assistant reports insufficient evidence. The evidence check is word-based: it refuses questions whose words barely appear in the matching code, but it cannot recognize an off-topic question whose words do appear (on this repository, "How is the weather today?" matches CodeAtlas's own tests).
 - **One AI provider** (OpenAI), off by default. Answer quality depends on the model and on retrieval.
 - **Large repositories:** the whole-repository graph is drawn only for up to 150 connected files (the API returns it for up to 500 files and 2,000 edges); larger repositories are explored one file at a time through file search, per-file graphs and the most connected files. Without `GITHUB_TOKEN`, ingestion of anything over about 50 files can hit GitHub's rate limit.
@@ -290,6 +300,7 @@ In rough order of value (see [`docs/ROADMAP.md`](docs/ROADMAP.md)):
 | [`docs/ARCHITECTURE_OVERVIEW.md`](docs/ARCHITECTURE_OVERVIEW.md) | Architecture tab |
 | [`docs/ASSISTANT.md`](docs/ASSISTANT.md) | Assistant, retrieval, citations, OpenAI |
 | [`docs/MIGRATIONS.md`](docs/MIGRATIONS.md) | Migration runner, adoption, rollbacks |
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Render deployment, demo password, limits, troubleshooting |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | What is done and what could come next |
 
 ## Security principles

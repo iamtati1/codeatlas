@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { requireAi } from '../http/ai.js';
@@ -30,7 +30,18 @@ const messageBody = z.object({ content: z.string().trim().min(1).max(MAX_QUESTIO
 
 const conversationNotFound = 'Conversation not found.';
 
-export function createAssistantRouter({ pool, ai, log = console }: { pool: Pool; ai: AiRuntime | null; log?: Pick<Console, 'error'> }): Router {
+export function createAssistantRouter({
+    pool,
+    ai,
+    log = console,
+    questionLimiter,
+}: {
+    pool: Pool;
+    ai: AiRuntime | null;
+    log?: Pick<Console, 'error'>;
+    /** Limits questions before any work is done (the public demo); none by default. */
+    questionLimiter?: RequestHandler;
+}): Router {
     const router = Router();
     router.use(requireUser);
 
@@ -70,6 +81,7 @@ export function createAssistantRouter({ pool, ai, log = console }: { pool: Pool;
     router.post(
         '/repositories/:repositoryId/conversations/:conversationId/messages',
         requireAi(ai),
+        questionLimiter ?? ((_request, _response, next) => next()),
         asyncHandler(async (request, response) => {
             const user = getRequestUser(response);
             const { repositoryId, conversationId } = ids(request.params);

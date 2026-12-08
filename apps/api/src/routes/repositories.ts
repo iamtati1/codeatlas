@@ -22,6 +22,8 @@ export interface RepositoryRouterOptions {
     pool: Pool;
     /** Called after a job is queued, so the runner can start it immediately. */
     onIngestionQueued?: () => void;
+    /** Throws an HttpError when this repository may not be ingested now (the public demo's allowlist and limit). */
+    ingestionPolicy?: (owner: string, repo: string) => void;
 }
 
 /** GitHub account names: alphanumerics and single hyphens, up to 39 characters. */
@@ -65,12 +67,13 @@ function toRepositoryResponse(repository: RepositorySummary) {
     };
 }
 
-export function createRepositoryRouter({ pool, onIngestionQueued }: RepositoryRouterOptions): Router {
+export function createRepositoryRouter({ pool, onIngestionQueued, ingestionPolicy }: RepositoryRouterOptions): Router {
     const router = Router();
 
     router.use(requireUser);
 
     async function queue(ownerUserId: string, owner: string, repo: string, repositoryId: string | null) {
+        ingestionPolicy?.(owner, repo);
         try {
             const job = await enqueueIngestion(pool, { ownerUserId, owner, repo, repositoryId });
             onIngestionQueued?.();

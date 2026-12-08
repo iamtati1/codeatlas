@@ -6,6 +6,15 @@ A walkthrough of CodeAtlas from adding a repository to a cited AI answer, using 
 > - **Steps 1–6 were run against the real app** with `iamtati1/codeatlas` ingested live from GitHub at commit `9aef8f5`. The file paths, counts and search results below are the ones that run produced.
 > - **Steps 7–10 were run with live OpenAI** (`CODEATLAS_AI_PROVIDER=openai`, default model `gpt-5.4-mini`). In the web UI, the step 7 question streamed in place with 6 citations, and clicking citation 2, then its source link, opened `apps/api/src/services/ai/citations.ts` highlighted at line 125. Three more questions asked through the API all completed with every citation valid (see "Verification status" in `README.md`). The step 10 question was refused without calling OpenAI.
 
+## Hosted demo
+
+The hosted demo on Render (see `docs/DEPLOYMENT.md`) runs this same walkthrough without step 2: `iamtati1/codeatlas` is already ingested, and the demo refuses any other repository. Before presenting:
+
+- **Open the URL a minute early.** The free service sleeps after 15 idle minutes, and the first request wakes it.
+- **Sign in with the demo password.** It stays signed in for 12 hours.
+- **Know the limits.** In steps 7–10, each visitor can ask 20 questions an hour, and the whole demo 150 a day. **Re-ingest** works for the allowlisted repository only, a few times a day.
+- **Shared data.** Everyone with the password shares one demo user, so earlier visitors' conversations appear in the Assistant tab.
+
 ## Before the demo
 
 ### Requirements

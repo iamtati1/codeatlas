@@ -10,6 +10,8 @@
  * Error messages name the offending variable but never echo a secret value.
  */
 
+import { loadDemoConfig, type DemoConfig } from './http/demo-access.js';
+
 export interface OpenAiConfig {
     /** Server-side only: never logged, echoed in errors, or sent to clients. */
     apiKey: string;
@@ -36,6 +38,12 @@ export interface ServerConfig {
     /** Server-side GitHub token for higher rate limits; never sent to clients. */
     githubToken: string | null;
     ai: AiConfig;
+    /** Trust X-Forwarded-* from one proxy hop (CODEATLAS_TRUST_PROXY). */
+    trustProxy: boolean;
+    /** Built web app to serve from this process (CODEATLAS_WEB_DIST), or null. */
+    webDistDir: string | null;
+    /** Password-protected demo (AUTH_MODE=demo), or null. */
+    demo: DemoConfig | null;
 }
 
 export class ConfigError extends Error {
@@ -90,7 +98,10 @@ function flag(problems: string[], name: string, raw: string | undefined): boolea
 export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
     const problems: string[] = [];
 
-    const port = integer(problems, 'API_PORT', env.API_PORT, 4000, { min: 0, max: 65_535 });
+    // API_PORT wins; PORT is what hosts such as Render assign.
+    const port = env.API_PORT?.trim()
+        ? integer(problems, 'API_PORT', env.API_PORT, 4000, { min: 0, max: 65_535 })
+        : integer(problems, 'PORT', env.PORT, 4000, { min: 0, max: 65_535 });
     const shutdownTimeoutMs = integer(problems, 'SHUTDOWN_TIMEOUT_MS', env.SHUTDOWN_TIMEOUT_MS, 60_000, {
         min: 1,
         max: 3_600_000,
@@ -108,6 +119,9 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         .split(',')
         .map((host) => host.trim().toLowerCase())
         .filter(Boolean);
+    // Render sets RENDER_EXTERNAL_HOSTNAME (e.g. codeatlas.onrender.com) on every web service.
+    const renderHost = env.RENDER_EXTERNAL_HOSTNAME?.trim().toLowerCase();
+    if (allowNetwork && renderHost && !allowedHosts.includes(renderHost)) allowedHosts.push(renderHost);
     const invalidHost = allowedHosts.find((host) => !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$|^\[[0-9a-f:.]+\]$/.test(host));
     if (invalidHost !== undefined) {
         problems.push(`CODEATLAS_ALLOWED_HOSTS contains an invalid host name: ${invalidHost}. Use plain host names (no ports, schemes or wildcards), separated by commas.`);
@@ -166,6 +180,17 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         max: 600_000,
     });
 
+    // Behind a reverse proxy (Render), client IPs and HTTPS come from X-Forwarded-* headers.
+    const trustProxy = flag(problems, 'CODEATLAS_TRUST_PROXY', env.CODEATLAS_TRUST_PROXY);
+
+    // Serve the built web app from this process (one origin for the demo deployment).
+    const webDistDir = env.CODEATLAS_WEB_DIST?.trim() || null;
+
+    const demo = loadDemoConfig(env, problems);
+    if (env.AUTH_MODE?.trim() === 'demo' && !webDistDir) {
+        problems.push('AUTH_MODE=demo serves the web app from the API: set CODEATLAS_WEB_DIST to the built apps/web/dist folder.');
+    }
+
     if (problems.length > 0) {
         throw new ConfigError(problems);
     }
@@ -179,5 +204,8 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
         shutdownTimeoutMs,
         githubToken,
         ai: { provider: providerName, timeoutMs: aiTimeoutMs, openai },
+        trustProxy,
+        webDistDir,
+        demo,
     };
 }

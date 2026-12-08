@@ -47,6 +47,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     | null;
 
   if (!response.ok) {
+    if (response.status === 401 && body?.error?.code === DEMO_LOGIN_REQUIRED) {
+      // The demo session expired (or was never started): ask for the password again.
+      window.dispatchEvent(new Event(DEMO_LOGIN_EVENT));
+    }
     throw new ApiError(
       response.status,
       body?.error?.code ?? 'http_error',
@@ -57,6 +61,33 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   return body as T;
 }
+
+/** Error code the password-protected demo returns without a session. */
+export const DEMO_LOGIN_REQUIRED = 'demo_login_required';
+/** Window event fired when any request needs the demo password. */
+export const DEMO_LOGIN_EVENT = 'codeatlas:demo-login-required';
+
+export type DemoSession = { mode: 'demo'; authenticated: boolean } | { mode: 'open' };
+
+export const demoApi = {
+  /**
+   * `{ mode: 'demo', … }` only when the API runs the password-protected demo;
+   * any other answer (no such route, the API unreachable) leaves the app
+   * open, as in local development, and pages report their own errors.
+   */
+  async getSession(): Promise<DemoSession> {
+    try {
+      const response = await fetch(`${API_URL}/api/v1/demo/session`, { headers: { Accept: 'application/json' } });
+      if (!response.ok) return { mode: 'open' };
+      const body = (await response.json()) as Partial<{ mode: string; authenticated: boolean }>;
+      return body.mode === 'demo' ? { mode: 'demo', authenticated: body.authenticated === true } : { mode: 'open' };
+    } catch {
+      return { mode: 'open' };
+    }
+  },
+  signIn: (password: string) =>
+    request<{ mode: 'demo'; authenticated: boolean }>('/api/v1/demo/session', { method: 'POST', body: JSON.stringify({ password }) }),
+};
 
 export const api = {
   listRepositories: () => request<{ repositories: Repository[] }>('/api/v1/repositories'),

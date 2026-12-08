@@ -1,5 +1,6 @@
 import { BrowserRouter, Route, Routes } from 'react-router';
 import { AppShell } from './components/AppShell';
+import { DemoGate } from './components/DemoGate';
 import { EmptyState } from './components/states';
 import { DashboardPage } from './pages/DashboardPage';
 import { DependencyGraphPage } from './pages/DependencyGraphPage';
@@ -33,7 +34,9 @@ export function AppRoutes() {
 function App() {
   return (
     <BrowserRouter>
-      <AppRoutes />
+      <DemoGate>
+        <AppRoutes />
+      </DemoGate>
     </BrowserRouter>
   );
 }

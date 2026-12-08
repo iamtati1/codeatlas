@@ -11,7 +11,8 @@
     "test": "vitest run src",
     "test:watch": "vitest",
     "prune-runs": "tsx src/scripts/prune-runs.ts",
-    "migrate": "tsx src/scripts/migrate.ts"
+    "migrate": "tsx src/scripts/migrate.ts",
+    "migrate:prod": "node dist/scripts/migrate.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

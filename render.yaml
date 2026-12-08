@@ -1,0 +1,70 @@
+# Render Blueprint for the CodeAtlas portfolio demo (free plans).
+# See docs/DEPLOYMENT.md before applying it. It creates:
+#   - codeatlas      a free Node web service: the API, the ingestion runner and the built web app (one origin)
+#   - codeatlas-db   a free Render Postgres database (Render deletes free databases 30 days after creation)
+# No secrets are stored here: values marked `sync: false` are entered in the Render dashboard.
+
+services:
+  - type: web
+    name: codeatlas
+    runtime: node
+    plan: free
+    # Free web services cannot run a pre-deploy command, so migrations run at the end
+    # of the build (tracked, advisory-locked, one transaction each; see docs/MIGRATIONS.md).
+    # VITE_API_URL is empty: the web app calls the API on its own origin.
+    buildCommand: npm ci --include=dev && VITE_API_URL= npm run build && npm run migrate:prod -w @codeatlas/api -- up
+    startCommand: npm start
+    # Answers 200 only when PostgreSQL responds.
+    healthCheckPath: /api/health/database
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      # Listen on Render's PORT on all interfaces; RENDER_EXTERNAL_HOSTNAME is accepted automatically.
+      - key: API_HOST
+        value: 0.0.0.0
+      - key: CODEATLAS_ALLOW_NETWORK
+        value: "true"
+      - key: CODEATLAS_TRUST_PROXY
+        value: "true"
+      # Render allows 30 s for shutdown; finish or hand back the running ingestion before that.
+      - key: SHUTDOWN_TIMEOUT_MS
+        value: "25000"
+      # The built web app, relative to apps/api (where `npm start` runs).
+      - key: CODEATLAS_WEB_DIST
+        value: ../web/dist
+      - key: DATABASE_URL
+        fromDatabase:
+          name: codeatlas-db
+          property: connectionString
+      # Password-protected demo: every /api/v1 route needs the demo password.
+      - key: AUTH_MODE
+        value: demo
+      - key: CODEATLAS_DEMO_PASSWORD
+        sync: false
+      - key: CODEATLAS_SESSION_SECRET
+        generateValue: true
+      # Only this repository can be ingested; it is ingested automatically on a fresh database.
+      - key: CODEATLAS_INGEST_ALLOWLIST
+        value: iamtati1/codeatlas
+      - key: CODEATLAS_DEMO_SEED
+        value: "true"
+      # A read-only GitHub token (5,000 requests/hour instead of 60; the repository needs ~245).
+      - key: GITHUB_TOKEN
+        sync: false
+      # AI answers. Set CODEATLAS_AI_PROVIDER to "disabled" to turn them off.
+      - key: CODEATLAS_AI_PROVIDER
+        value: openai
+      - key: OPENAI_API_KEY
+        sync: false
+
+databases:
+  - name: codeatlas-db
+    plan: free
+    databaseName: codeatlas
+    user: codeatlas
+    # Matches the PostgreSQL version CI tests against.
+    postgresMajorVersion: "16"
+    # No external connections: only Render services in the same region can connect.
+    ipAllowList: []

@@ -13,7 +13,7 @@ const SECTIONS: Record<string, string> = {
   architecture: 'Architecture',
   code: 'Code',
   symbols: 'Symbols',
-  dependencies: 'Dependencies',
+  dependencies: 'Dependency graph',
   assistant: 'Assistant',
 };
 

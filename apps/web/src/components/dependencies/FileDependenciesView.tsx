@@ -83,7 +83,19 @@ export function FileDependenciesView({
       ) : null}
 
       {incoming.length + outgoing.length > 0 ? (
-        <NeighborhoodGraph data={data} incoming={incoming} outgoing={outgoing} links={links} />
+        <section className="graph-stage file-graph" aria-label={`Dependency graph of ${data.file.path}`}>
+          <div className="graph-legend">
+            <span className="legend-side incoming">← Imported by {incoming.length}</span>
+            <span className="legend-keys">
+              <span className="legend-key"><span className="key-line solid" aria-hidden="true" />import</span>
+              <span className="legend-key"><span className="key-line dashed" aria-hidden="true" />type-only</span>
+              {data.cycle.inCycle ? <span className="legend-key"><span className="key-line cycle" aria-hidden="true" />cycle</span> : null}
+            </span>
+            <span className="legend-side outgoing">Imports {outgoing.length} →</span>
+          </div>
+          <NeighborhoodGraph data={data} incoming={incoming} outgoing={outgoing} links={links} />
+          <p className="graph-narrow-hint">Widen the window to see the drawing. The lists below show the same relationships.</p>
+        </section>
       ) : (
         <p className="explorer-hint">This file has no {hideTypeOnly ? 'runtime ' : ''}dependencies on other files in the repository.</p>
       )}

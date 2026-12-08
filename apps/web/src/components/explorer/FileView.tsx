@@ -62,7 +62,7 @@ export function FileView({ repositoryId, path, line, fileLink, onSnapshot }: Fil
           <div><dt>Imported by</dt><dd>{dependencies.incoming} file{dependencies.incoming === 1 ? '' : 's'}</dd></div>
         </dl>
         <Link to={`/repositories/${repositoryId}/dependencies?${new URLSearchParams({ file: file.path }).toString()}`} className="inline-link dependencies-link">
-          View dependencies
+          View dependency graph
         </Link>
         {analysis?.errorMessage ? <p className="status-error">{analysis.errorMessage}</p> : null}
       </header>

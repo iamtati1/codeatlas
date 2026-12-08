@@ -1,13 +1,14 @@
 # Dependency Visualization
 
-The **Dependencies** tab shows file-level imports from a repository's **latest successful analysis**. It uses the edges and module references that ingestion already stores (see `docs/CODE_INTELLIGENCE.md`). It needs no migration and no new packages.
+The **Dependency graph** shows file-level imports from a repository's **latest successful analysis**. It uses the edges and module references that ingestion already stores (see `docs/CODE_INTELLIGENCE.md`). It needs no migration and no new packages.
 
 | View | URL |
 | --- | --- |
+| Repository picker (no repository open) | `/graph` |
 | Repository | `/repositories/:id/dependencies` |
 | One file | `/repositories/:id/dependencies?file=<path>` |
 
-Add `types=hide` to either URL to hide type-only imports. The Code page links to a file's view with **View dependencies**.
+Add `types=hide` to either repository URL to hide type-only imports. The sidebar's **Dependency graph** opens the open repository's graph, or the picker from anywhere else. Each repository has a **Dependency graph** tab, and the Code page links to a file's graph with **View dependency graph**.
 
 ## What an edge is
 
@@ -110,16 +111,16 @@ Analysis runs are never pruned, so the incoming-edge lookup grows with the numbe
 
 ## UI
 
-- **One file:** importers on the left, the file in the middle, its imports on the right, drawn in plain SVG (up to 25 per side).
+- **File search:** at the top of every dependency view. It searches the connected files the repository view already loaded (every path containing all the typed words; file names that start with the query first, then more connected files), so it makes no extra request. Enter opens the top match.
+- **One file:** a legend (importers ←, import, type-only, cycle, → imports), then importers on the left, the file in the middle, its imports on the right, drawn in plain SVG (up to 25 per side).
   - Clicking a file focuses on it. **View source** opens it in the Code tab, and each line number links to that line.
   - Type-only imports are dashed and tagged "type only".
   - Cycle members are marked ↻ and "in cycle".
   - Mutual imports are tagged "mutual".
   - External packages, unresolved imports and self-imports are lists, not nodes.
-- **Repository:**
-  - totals
-  - cycles, largest first
-  - the most connected files
-  - for complete graphs of up to 150 files, a left-to-right layered drawing in which importers come before what they import, and each cycle's files share a column
-- **Accessibility:** each drawing has a text summary (`role="img"`). The lists carry the same information for keyboard and screen-reader users. At 760 px and narrower only the lists are shown.
+- **Repository:** the graph first, then supporting detail.
+  - For complete graphs of up to 150 connected files: a left-to-right layered drawing in which importers come before what they import, and each cycle's files share a column.
+  - Above that limit (the limit stays: larger drawings are unreadable): "Explore the graph one file at a time", which says why the whole graph isn't drawn, that every dependency is loaded, and offers the 8 most connected files as starting points next to the search.
+  - Then a repository summary (totals), cycles (largest first) and the 20 most connected files.
+- **Accessibility:** each drawing has a text summary (`role="img"`). The lists carry the same information for keyboard and screen-reader users. At 760 px and narrower only the lists are shown, with a note to widen the window for the drawing.
 - **Untrusted content:** file names and specifiers are rendered only as text.

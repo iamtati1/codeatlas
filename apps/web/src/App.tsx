@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from 'react-router';
 import { AppShell } from './components/AppShell';
 import { EmptyState } from './components/states';
 import { DashboardPage } from './pages/DashboardPage';
+import { DependencyGraphPage } from './pages/DependencyGraphPage';
 import { RepositoriesPage } from './pages/RepositoriesPage';
 import { RepositoryArchitecturePage } from './pages/RepositoryArchitecturePage';
 import { RepositoryAssistantPage } from './pages/RepositoryAssistantPage';
@@ -16,6 +17,7 @@ export function AppRoutes() {
       <Route element={<AppShell />}>
         <Route index element={<DashboardPage />} />
         <Route path="repositories" element={<RepositoriesPage />} />
+        <Route path="graph" element={<DependencyGraphPage />} />
         <Route path="repositories/:repositoryId" element={<RepositoryPage />} />
         <Route path="repositories/:repositoryId/architecture" element={<RepositoryArchitecturePage />} />
         <Route path="repositories/:repositoryId/code" element={<RepositoryCodePage />} />

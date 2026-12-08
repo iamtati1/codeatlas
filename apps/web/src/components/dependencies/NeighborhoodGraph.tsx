@@ -26,6 +26,11 @@ export function NeighborhoodGraph({
   const navigate = useNavigate();
   const arrowId = useId();
   const layout = neighborhoodLayout(incoming.length, outgoing.length);
+  // The layout positions at most NEIGHBORHOOD.maxRows files per side; draw
+  // only those ("+N more" points to the lists). Mapping every edge onto the
+  // shorter position arrays crashed the page for files with many neighbors.
+  const drawnIncoming = incoming.slice(0, layout.incoming.length);
+  const drawnOutgoing = outgoing.slice(0, layout.outgoing.length);
   const { nodeWidth, nodeHeight } = NEIGHBORHOOD;
   const middle = (point: Point) => point.y + nodeHeight / 2;
   const centerLeft = { x: layout.center.x, y: middle(layout.center) };
@@ -70,7 +75,7 @@ export function NeighborhoodGraph({
           </marker>
         </defs>
 
-        {incoming.map((edge, index) => (
+        {drawnIncoming.map((edge, index) => (
           <path
             key={`in:${edge.path}`}
             className={edgeClass(edge)}
@@ -78,7 +83,7 @@ export function NeighborhoodGraph({
             markerEnd={`url(#${arrowId})`}
           />
         ))}
-        {outgoing.map((edge, index) => (
+        {drawnOutgoing.map((edge, index) => (
           <path
             key={`out:${edge.path}`}
             className={edgeClass(edge)}
@@ -87,8 +92,8 @@ export function NeighborhoodGraph({
           />
         ))}
 
-        {incoming.map((edge, index) => node(edge, layout.incoming[index]!))}
-        {outgoing.map((edge, index) => node(edge, layout.outgoing[index]!))}
+        {drawnIncoming.map((edge, index) => node(edge, layout.incoming[index]!))}
+        {drawnOutgoing.map((edge, index) => node(edge, layout.outgoing[index]!))}
 
         <g className={`graph-node focus ${data.cycle.inCycle ? 'in-cycle' : ''}`} transform={`translate(${layout.center.x},${layout.center.y})`}>
           <title>{data.file.path}</title>

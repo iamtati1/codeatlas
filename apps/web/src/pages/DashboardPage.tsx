@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  Activity, AlertTriangle, ArrowUpRight, Bot, Boxes,
-  Code2, GitFork, Github, Loader2, ShieldCheck, Sparkles,
+  Activity, AlertTriangle, ArrowUpRight, Bot,
+  Code2, GitFork, Github, Loader2, Network, ShieldCheck, Sparkles,
 } from 'lucide-react';
 import { Link } from 'react-router';
 import { api } from '../api/client';
@@ -91,7 +91,7 @@ export function DashboardPage() {
         <section className="panel getting-started" aria-labelledby="getting-started-heading">
           <div className="panel-heading"><div><h3 id="getting-started-heading">Get started with CodeAtlas</h3><p>Your path to understanding a codebase.</p></div><span className="step-count">3 STEPS</span></div>
           <div className="step"><div className="step-icon"><Github size={17} aria-hidden="true" /></div><div><strong>Add a GitHub repository</strong><p>Enter a public repository's owner/name or GitHub URL under Repositories.</p></div><span className="step-state">{hasRepositories ? 'DONE' : 'AVAILABLE'}</span></div>
-          <div className="step"><div className="step-icon"><Boxes size={17} aria-hidden="true" /></div><div><strong>Explore its structure</strong><p>Browse files, search symbols, and follow imports and dependencies.</p></div><span className="step-state">AVAILABLE</span></div>
+          <div className="step"><div className="step-icon"><Network size={17} aria-hidden="true" /></div><div><strong><Link to="/graph" className="step-link">Explore the dependency graph</Link></strong><p>See which files import which, search for any file, and follow its imports. Browse code and symbols too.</p></div><span className="step-state">AVAILABLE</span></div>
           <div className="step"><div className="step-icon"><Bot size={17} aria-hidden="true" /></div><div><strong>Ask questions about your code</strong><p>Each repository has an Assistant tab with cited answers. It needs an AI provider, and this build includes none, so AI is off.</p></div><span className="step-state muted">AI OFF</span></div>
         </section>
         <section className="panel architecture" aria-labelledby="intelligence-heading">

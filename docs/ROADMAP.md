@@ -29,6 +29,8 @@
 
 **Real-world verification** (8 December 2026)
 - `iamtati1/codeatlas` (237 files) ingested live from GitHub through the web app: 192 files analyzed, 1,196 symbols, 788 module references, 466 dependency edges, in 58 seconds. Re-ingestion of the same commit reused every file and took about 1 second. Results are in the README's "Verification status" section; screenshots are in `docs/images/`.
+- Live OpenAI answers (`gpt-5.4-mini`) about that repository: four questions streamed and completed, every citation valid (path, line range and text hash), and citation links opened the cited lines in the code explorer. This was a manual check; there are still no automated tests against a live model.
+- Evidence check tightened: a question with three or more words of its own is refused when at most one of them appears in the matching source. On the repository above it kept all 25 on-topic test questions and refused 10 of 12 off-topic ones (6 before).
 
 ## Possible next steps
 

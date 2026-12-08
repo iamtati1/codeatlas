@@ -155,3 +155,30 @@ a.nav-item{text-decoration:none;cursor:pointer}.nav-item:disabled{opacity:.7;cur
 
 /* Milestone 5 phase 2: search feedback */
 .search-summary{font-size:11px;color:#8e9ab0;margin:0 0 10px}
+
+/* Dependency graph as a primary destination: file search, graph stage, suggestions */
+.graph-toolbar{display:flex;align-items:center;gap:14px;margin-bottom:16px;flex-wrap:wrap}.graph-toolbar .file-search{flex:1;min-width:260px;position:relative}
+.file-search .search-field input:disabled{color:#6a7590}
+.file-search-results{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:20;background:#0e1626;border:1px solid #2a354b;border-radius:8px;padding:6px;box-shadow:0 12px 28px rgba(0,0,0,.45)}
+.file-search-status{font-size:10px;color:#8e9ab0;margin:4px 8px 6px;overflow-wrap:anywhere}
+.file-search-results ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.file-search-results a{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:7px 9px;border-radius:6px;text-decoration:none;color:#dfe3ee}.file-search-results a:hover,.file-search-results a:focus-visible{background:#1a2338;outline:none}
+.file-search-path{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere;min-width:0}.file-search-results .entry-meta{flex-shrink:0}
+.graph-back{display:inline-flex;margin-bottom:12px}
+.graph-stage{border:1px solid #2a3450;background:#0b1120;border-radius:10px;padding:16px;margin-bottom:18px}
+.graph-stage .neighborhood-graph,.graph-stage .layered-graph{border:0;padding:0;margin:0;background:transparent}
+.graph-stage .layered-graph{max-height:72vh}
+.graph-stage-heading{display:flex;gap:10px;align-items:flex-start;margin-bottom:14px}.graph-stage-heading svg{color:#a99cff;margin-top:2px;flex-shrink:0}
+.graph-stage-heading h2{font:600 15px 'Space Grotesk';margin:0 0 5px;color:#edf0f7}.graph-stage-heading p{margin:0;font-size:12px;color:#a5afc2;max-width:780px;line-height:1.55}
+.graph-suggestions{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.graph-suggestions a{display:grid;gap:3px;padding:10px 12px;border:1px solid #242e43;border-radius:8px;background:#101828;text-decoration:none;min-width:0}.graph-suggestions a:hover,.graph-suggestions a:focus-visible{border-color:#6d61c8;background:#141d31;outline:none}
+.suggestion-name{font:600 12px ui-monospace,SFMono-Regular,Menlo,monospace;color:#c3baff;overflow-wrap:anywhere}.suggestion-dir{font-size:10px;color:#7f8aa3;overflow-wrap:anywhere}
+.graph-legend{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:11px;margin-bottom:10px}
+.legend-side{font-weight:600;color:#c9cfdd}.legend-keys{display:flex;flex-wrap:wrap;gap:14px;color:#8e9ab0}.legend-key{display:inline-flex;align-items:center;gap:6px}
+.key-line{display:inline-block;width:22px;border-top:2px solid #4f5b78}.key-line.dashed{border-top:2px dashed #6f6aa8}.key-line.cycle{border-top-color:#d4a85d}
+.graph-narrow-hint{display:none;font-size:11px;color:#8e9ab0;margin:0}
+.dependency-summary{margin-bottom:16px}.summary-heading{font:600 10px 'DM Sans',sans-serif;letter-spacing:.8px;text-transform:uppercase;color:#7f8aa3;margin:0 0 8px}
+.dependency-summary .stats-grid{margin-bottom:0}.dependency-summary .stat-card{min-height:0;padding:12px 14px}.dependency-summary .stat-value.compact{margin-top:8px}
+.repository-row .graph-open{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#c3baff;flex-shrink:0}
+.step-link{color:inherit;text-decoration:none}.step-link:hover,.step-link:focus-visible{color:#c3baff;text-decoration:underline}
+@media(max-width:760px){.graph-narrow-hint{display:block}.graph-legend{display:none}.graph-toolbar .file-search{min-width:0;flex-basis:100%}.graph-stage{padding:12px}}

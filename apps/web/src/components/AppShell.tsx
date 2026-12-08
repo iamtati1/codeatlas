@@ -1,7 +1,16 @@
-import { Bot, Github, LayoutDashboard, Workflow } from 'lucide-react';
+import { Bot, Github, LayoutDashboard, Network, Workflow } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router';
+import { Link, matchPath, NavLink, Outlet, useLocation } from 'react-router';
 import { API_URL } from '../api/client';
+
+/** Where the Dependency graph destination leads: the open repository's graph, or the repository picker. */
+export function dependencyGraphTarget(pathname: string): string {
+  const match = matchPath('/repositories/:repositoryId/*', pathname);
+  return match?.params.repositoryId ? `/repositories/${match.params.repositoryId}/dependencies` : '/graph';
+}
+
+const isGraphPath = (pathname: string) =>
+  pathname === '/graph' || matchPath('/repositories/:repositoryId/dependencies', pathname) !== null;
 
 type Health = 'checking' | 'online' | 'offline';
 
@@ -12,7 +21,15 @@ export const HEALTH_INTERVAL_MS = 30_000;
 export function AppShell({ healthIntervalMs = HEALTH_INTERVAL_MS }: { healthIntervalMs?: number }) {
   const [health, setHealth] = useState<Health>('checking');
   const location = useLocation();
-  const section = location.pathname.startsWith('/repositories') ? 'Repositories' : 'Overview';
+  const onGraph = isGraphPath(location.pathname);
+  const section =
+    location.pathname === '/'
+      ? 'Overview'
+      : onGraph
+        ? 'Dependency graph'
+        : location.pathname.startsWith('/repositories')
+          ? 'Repositories'
+          : 'Not found';
 
   // Re-checked periodically and when the window regains focus, so a stopped
   // or restarted API is reflected without reloading the page.
@@ -54,17 +71,23 @@ export function AppShell({ healthIntervalMs = HEALTH_INTERVAL_MS }: { healthInte
           <NavLink to="/" end aria-label="Overview" title="Overview" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
             <LayoutDashboard size={17} aria-hidden="true" /><span>Overview</span>
           </NavLink>
-          <NavLink to="/repositories" aria-label="Repositories" title="Repositories" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <NavLink
+            to="/repositories"
+            aria-label="Repositories"
+            title="Repositories"
+            className={({ isActive }) => `nav-item ${isActive && !onGraph ? 'active' : ''}`}
+          >
             <Github size={17} aria-hidden="true" /><span>Repositories</span>
           </NavLink>
-          {/* The graph is per repository (its Dependencies tab), so this opens the repository list. */}
+          {/* Inside a repository this opens its graph; elsewhere it opens the repository picker. */}
           <Link
-            to="/repositories"
-            className="nav-item"
-            aria-label="Dependency graph (per repository)"
-            title="Choose a repository, then open its Dependencies tab"
+            to={dependencyGraphTarget(location.pathname)}
+            className={`nav-item ${onGraph ? 'active' : ''}`}
+            aria-label="Dependency graph"
+            aria-current={onGraph ? 'page' : undefined}
+            title="Dependency graph: see which files import which"
           >
-            <Workflow size={17} aria-hidden="true" /><span>Dependency graph</span><span className="soon">PER REPO</span>
+            <Network size={17} aria-hidden="true" /><span>Dependency graph</span>
           </Link>
           {/* The assistant is per repository (its Assistant tab), so this opens the repository list. */}
           <Link

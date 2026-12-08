@@ -81,4 +81,34 @@ describe('RepositoriesPage', () => {
     // Finished jobs from the history are not shown as in progress.
     expect(screen.queryByText('x')).toBeNull();
   });
+
+  it('adds a newly ingested repository to the list when its job finishes, without a reload', async () => {
+    let polls = 0;
+    let repositoryListRequests = 0;
+    mockFetch(({ method, path }) => {
+      if (path === '/api/v1/repositories') {
+        repositoryListRequests += 1;
+        // The repository exists only once the job has finished.
+        return { status: 200, body: { repositories: polls >= 2 ? [makeRepository()] : [] } };
+      }
+      if (path.startsWith('/api/v1/ingestions?')) return { status: 200, body: { jobs: [] } };
+      if (method === 'POST' && path === '/api/v1/repositories/ingestions') {
+        return { status: 202, body: { job: makeJob({ status: 'queued', phase: null }) } };
+      }
+      polls += 1;
+      return { status: 200, body: { job: makeJob(polls >= 2 ? { status: 'succeeded' } : { status: 'running', phase: 'processing_files' }) } };
+    });
+    renderPage();
+
+    expect(await screen.findByText('No repositories yet')).toBeTruthy();
+    await userEvent.type(screen.getByPlaceholderText('octocat/hello-world'), 'octocat/hello-world');
+    await userEvent.click(screen.getByRole('button', { name: /Ingest/ }));
+
+    expect(await screen.findByText('Ingestion complete')).toBeTruthy();
+    const link = await screen.findByRole('link', { name: /octocat\/hello-world/ });
+    expect(link.getAttribute('href')).toBe('/repositories/11111111-1111-4111-8111-111111111111');
+    expect(screen.queryByText('No repositories yet')).toBeNull();
+    // Initial load plus exactly one refresh when the job finished.
+    expect(repositoryListRequests).toBe(2);
+  });
 });

@@ -13,7 +13,7 @@
 
 **Exploring a repository**
 - Code explorer and repository-wide symbol search (`docs/EXPLORER.md`).
-- Dependencies: file neighborhoods, a type-only filter, cycle detection, and a layered graph for repositories up to 500 files and 2,000 edges (`docs/DEPENDENCIES.md`).
+- Dependencies: file neighborhood graphs, a type-only filter, cycle detection, and a layered whole-repository graph for repositories of up to 150 files (the API serves the graph for up to 500 files and 2,000 edges) (`docs/DEPENDENCIES.md`).
 - Architecture overview (`docs/ARCHITECTURE_OVERVIEW.md`).
 
 **Assistant** (`docs/ASSISTANT.md`)
@@ -26,6 +26,9 @@
 - Reliability fixes: database pool errors, runner wake and stop races, retried final job status, batched ingestion writes.
 - Production build: `npm run build`, then `npm start` for the API and any static server for the web app (see `README.md`).
 - Migration runner (`docs/MIGRATIONS.md`): tracked, ordered, one transaction per migration, advisory-locked, with status, dry run, and explicit, verified adoption of databases migrated by hand.
+
+**Real-world verification** (8 December 2026)
+- `iamtati1/codeatlas` (237 files) ingested live from GitHub through the web app: 192 files analyzed, 1,196 symbols, 788 module references, 466 dependency edges, in 58 seconds. Re-ingestion of the same commit reused every file and took about 1 second. Results are in the README's "Verification status" section; screenshots are in `docs/images/`.
 
 ## Possible next steps
 

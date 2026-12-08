@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router';
 import { api } from '../api/client';
-import type { Repository } from '../api/types';
+import type { AiStatus, Repository } from '../api/types';
 import { errorMessage } from '../components/states';
 import { useDocumentTitle } from '../lib/document-title';
 
@@ -35,10 +35,22 @@ export function greeting(hour: number): string {
   return 'Good evening.';
 }
 
+/** How the dashboard describes the assistant, from the API's real AI status (null while unknown). */
+export function assistantStep(status: AiStatus | null): { text: string; state: string; muted: boolean } {
+  const what = 'Each repository has an Assistant tab that answers from its own code and cites the exact files and lines.';
+  if (!status) return { text: what, state: '…', muted: true };
+  if (status.enabled) return { text: what, state: 'AVAILABLE', muted: false };
+  if (status.reason === 'public_demo') {
+    return { text: `${what} AI answers are turned off in this public demo.`, state: 'OFF IN DEMO', muted: true };
+  }
+  return { text: `${what} It needs an AI provider, and none is configured, so AI answers are off.`, state: 'AI OFF', muted: true };
+}
+
 /** The home dashboard: a summary of the user's repositories and where to go next. */
 export function DashboardPage() {
   useDocumentTitle('Overview');
   const [load, setLoad] = useState<Load>({ state: 'loading' });
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -46,10 +58,15 @@ export function DashboardPage() {
       .listRepositories()
       .then(({ repositories }) => !cancelled && setLoad({ state: 'ready', repositories }))
       .catch((error: unknown) => !cancelled && setLoad({ state: 'error', error }));
+    api
+      .getAiStatus()
+      .then((status) => !cancelled && setAiStatus(status))
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, []);
+  const assistant = assistantStep(aiStatus);
 
   const counts = load.state === 'ready' ? workspaceCounts(load.repositories) : null;
   const value = (count: number | undefined) => (counts ? String(count) : '—');
@@ -92,7 +109,7 @@ export function DashboardPage() {
           <div className="panel-heading"><div><h3 id="getting-started-heading">Get started with CodeAtlas</h3><p>Your path to understanding a codebase.</p></div><span className="step-count">3 STEPS</span></div>
           <div className="step"><div className="step-icon"><Github size={17} aria-hidden="true" /></div><div><strong>Add a GitHub repository</strong><p>Enter a public repository's owner/name or GitHub URL under Repositories.</p></div><span className="step-state">{hasRepositories ? 'DONE' : 'AVAILABLE'}</span></div>
           <div className="step"><div className="step-icon"><Network size={17} aria-hidden="true" /></div><div><strong><Link to="/graph" className="step-link">Explore the dependency graph</Link></strong><p>See which files import which, search for any file, and follow its imports. Browse code and symbols too.</p></div><span className="step-state">AVAILABLE</span></div>
-          <div className="step"><div className="step-icon"><Bot size={17} aria-hidden="true" /></div><div><strong>Ask questions about your code</strong><p>Each repository has an Assistant tab with cited answers. It needs an AI provider, and this build includes none, so AI is off.</p></div><span className="step-state muted">AI OFF</span></div>
+          <div className="step"><div className="step-icon"><Bot size={17} aria-hidden="true" /></div><div><strong>Ask questions about your code</strong><p>{assistant.text}</p></div><span className={`step-state${assistant.muted ? ' muted' : ''}`}>{assistant.state}</span></div>
         </section>
         <section className="panel architecture" aria-labelledby="intelligence-heading">
           <div className="panel-heading"><div><h3 id="intelligence-heading">CodeAtlas intelligence</h3><p>How CodeAtlas works today.</p></div><span className="live-dot" aria-hidden="true" /></div>

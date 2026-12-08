@@ -67,26 +67,37 @@ export const DEMO_LOGIN_REQUIRED = 'demo_login_required';
 /** Window event fired when any request needs the demo password. */
 export const DEMO_LOGIN_EVENT = 'codeatlas:demo-login-required';
 
-export type DemoSession = { mode: 'demo'; authenticated: boolean } | { mode: 'open' };
+/** Error code the public read-only demo returns for writes without the owner password. */
+export const READ_ONLY_DEMO = 'read_only_demo';
+
+export type DemoSession =
+  | { mode: 'demo'; authenticated: boolean }
+  | { mode: 'public'; authenticated: boolean; readOnly: boolean; ownerSignIn: boolean }
+  | { mode: 'open' };
 
 export const demoApi = {
   /**
-   * `{ mode: 'demo', … }` only when the API runs the password-protected demo;
-   * any other answer (no such route, the API unreachable) leaves the app
-   * open, as in local development, and pages report their own errors.
+   * `demo` (password-protected) or `public` (read-only) only when the API
+   * runs a hosted demo; any other answer (no such route, the API
+   * unreachable) leaves the app open, as in local development, and pages
+   * report their own errors.
    */
   async getSession(): Promise<DemoSession> {
     try {
       const response = await fetch(`${API_URL}/api/v1/demo/session`, { headers: { Accept: 'application/json' } });
       if (!response.ok) return { mode: 'open' };
-      const body = (await response.json()) as Partial<{ mode: string; authenticated: boolean }>;
-      return body.mode === 'demo' ? { mode: 'demo', authenticated: body.authenticated === true } : { mode: 'open' };
+      const body = (await response.json()) as Partial<{ mode: string; authenticated: boolean; readOnly: boolean; ownerSignIn: boolean }>;
+      if (body.mode === 'demo') return { mode: 'demo', authenticated: body.authenticated === true };
+      if (body.mode === 'public') {
+        return { mode: 'public', authenticated: body.authenticated === true, readOnly: body.readOnly !== false, ownerSignIn: body.ownerSignIn === true };
+      }
+      return { mode: 'open' };
     } catch {
       return { mode: 'open' };
     }
   },
   signIn: (password: string) =>
-    request<{ mode: 'demo'; authenticated: boolean }>('/api/v1/demo/session', { method: 'POST', body: JSON.stringify({ password }) }),
+    request<{ mode: string; authenticated: boolean }>('/api/v1/demo/session', { method: 'POST', body: JSON.stringify({ password }) }),
 };
 
 export const api = {

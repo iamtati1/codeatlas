@@ -1,6 +1,7 @@
 import { ArrowLeft, ExternalLink, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { useDemoAccess } from '../lib/demo-access';
 import { useDocumentTitle } from '../lib/document-title';
 import { api, ApiError, inProgressJobId } from '../api/client';
 import type { IngestionJob, Repository } from '../api/types';
@@ -17,6 +18,7 @@ export function RepositoryPage({ pollIntervalMs }: { pollIntervalMs?: number }) 
   const [job, setJob] = useState<IngestionJob | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [queuing, setQueuing] = useState(false);
+  const { readOnly } = useDemoAccess();
   useDocumentTitle(load.state === 'ready' ? `${load.repository.fullName} · Overview` : 'Repository');
 
   const fetchRepository = useCallback(async () => {
@@ -93,9 +95,11 @@ export function RepositoryPage({ pollIntervalMs }: { pollIntervalMs?: number }) 
             </a>
           </p>
         </div>
-        <button type="button" className="primary-button" onClick={() => void reingest()} disabled={queuing || jobActive}>
-          <RefreshCw size={16} aria-hidden="true" /> {jobActive ? 'Ingestion in progress' : 'Re-ingest'}
-        </button>
+        {readOnly ? null : (
+          <button type="button" className="primary-button" onClick={() => void reingest()} disabled={queuing || jobActive}>
+            <RefreshCw size={16} aria-hidden="true" /> {jobActive ? 'Ingestion in progress' : 'Re-ingest'}
+          </button>
+        )}
       </div>
 
       <RepositoryTabs repositoryId={repository.id} />

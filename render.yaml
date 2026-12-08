@@ -1,4 +1,4 @@
-# Render Blueprint for the CodeAtlas portfolio demo (free plans).
+# Render Blueprint for the CodeAtlas public, read-only portfolio demo (free plans).
 # See docs/DEPLOYMENT.md before applying it. It creates:
 #   - codeatlas      a free Node web service: the API, the ingestion runner and the built web app (one origin)
 #   - codeatlas-db   a free Render Postgres database (Render deletes free databases 30 days after creation)
@@ -38,9 +38,12 @@ services:
         fromDatabase:
           name: codeatlas-db
           property: connectionString
-      # Password-protected demo: every /api/v1 route needs the demo password.
+      # Public read-only demo: anyone can browse without a password; every write
+      # (ingestion, assistant questions) is refused unless signed in with the owner
+      # password at /owner. ("demo" instead puts everything behind the password.)
       - key: AUTH_MODE
-        value: demo
+        value: public
+      # Optional owner password (12+ characters). Leave it empty to turn writes off entirely.
       - key: CODEATLAS_DEMO_PASSWORD
         sync: false
       - key: CODEATLAS_SESSION_SECRET
@@ -53,7 +56,9 @@ services:
       # A read-only GitHub token (5,000 requests/hour instead of 60; the repository needs ~245).
       - key: GITHUB_TOKEN
         sync: false
-      # AI answers. Set CODEATLAS_AI_PROVIDER to "disabled" to turn them off.
+      # AI answers for the signed-in owner only. Anonymous visitors can never ask
+      # questions or see conversations (no OpenAI cost from public traffic).
+      # Set CODEATLAS_AI_PROVIDER to "disabled" to turn AI off for everyone.
       - key: CODEATLAS_AI_PROVIDER
         value: openai
       - key: OPENAI_API_KEY

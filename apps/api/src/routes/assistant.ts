@@ -35,15 +35,22 @@ export function createAssistantRouter({
     ai,
     log = console,
     questionLimiter,
+    conversationGuard,
 }: {
     pool: Pool;
     ai: AiRuntime | null;
     log?: Pick<Console, 'error'>;
     /** Limits questions before any work is done (the public demo); none by default. */
     questionLimiter?: RequestHandler;
+    /**
+     * Runs before every conversation route and method (the public demo keeps
+     * conversations owner-only); none by default.
+     */
+    conversationGuard?: RequestHandler;
 }): Router {
     const router = Router();
     router.use(requireUser);
+    if (conversationGuard) router.use('/repositories/:repositoryId/conversations', conversationGuard);
 
     const ids = (params: Record<string, unknown>) => ({
         repositoryId: idOrNotFound(params.repositoryId, 'repository_not_found', repositoryNotFound().message),

@@ -6,6 +6,7 @@ import type { IngestionJob, Repository } from '../api/types';
 import { IngestionStatus, isActive } from '../components/IngestionStatus';
 import { IngestRepositoryForm } from '../components/IngestRepositoryForm';
 import { EmptyState, ErrorState, LoadingState } from '../components/states';
+import { useDemoAccess } from '../lib/demo-access';
 import { useDocumentTitle } from '../lib/document-title';
 import { formatDateTime, runLabel } from '../lib/format';
 
@@ -14,6 +15,7 @@ type Load<T> = { state: 'loading' } | { state: 'error'; error: unknown } | { sta
 export function RepositoriesPage({ pollIntervalMs }: { pollIntervalMs?: number }) {
   const [repositories, setRepositories] = useState<Load<Repository[]>>({ state: 'loading' });
   const [jobs, setJobs] = useState<IngestionJob[]>([]);
+  const { readOnly } = useDemoAccess();
   useDocumentTitle('Repositories');
 
   const load = useCallback(async () => {
@@ -46,7 +48,11 @@ export function RepositoriesPage({ pollIntervalMs }: { pollIntervalMs?: number }
       <div className="welcome-row">
         <div>
           <h1>Repositories</h1>
-          <p className="subtitle">Ingest a repository to analyze its files, symbols, and dependencies.</p>
+          <p className="subtitle">
+            {readOnly
+              ? 'Explore a repository CodeAtlas has analyzed: its files, symbols, and dependencies.'
+              : 'Ingest a repository to analyze its files, symbols, and dependencies.'}
+          </p>
         </div>
       </div>
 

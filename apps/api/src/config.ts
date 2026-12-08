@@ -187,8 +187,10 @@ export function loadServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
     const webDistDir = env.CODEATLAS_WEB_DIST?.trim() || null;
 
     const demo = loadDemoConfig(env, problems);
-    if (env.AUTH_MODE?.trim() === 'demo' && !webDistDir) {
-        problems.push('AUTH_MODE=demo serves the web app from the API: set CODEATLAS_WEB_DIST to the built apps/web/dist folder.');
+    if (demo && !webDistDir) {
+        problems.push(
+            `AUTH_MODE=${env.AUTH_MODE?.trim()} serves the web app from the API: set CODEATLAS_WEB_DIST to the built apps/web/dist folder.`
+        );
     }
 
     if (problems.length > 0) {

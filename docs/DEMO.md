@@ -8,12 +8,14 @@ A walkthrough of CodeAtlas from adding a repository to a cited AI answer, using 
 
 ## Hosted demo
 
-The hosted demo on Render (see `docs/DEPLOYMENT.md`) runs this same walkthrough without step 2: `iamtati1/codeatlas` is already ingested, and the demo refuses any other repository. Before presenting:
+The hosted demo on Render (see `docs/DEPLOYMENT.md`) is **public and read-only**: anyone with the URL opens the workspace directly, with no password. `iamtati1/codeatlas` is already ingested. Visitors can follow steps 1 and 3–6: the dashboard, indexing results, code, symbols, dependency graph and architecture. Before presenting:
 
 - **Open the URL a minute early.** The free service sleeps after 15 idle minutes, and the first request wakes it.
-- **Sign in with the demo password.** It stays signed in for 12 hours.
-- **Know the limits.** In steps 7–10, each visitor can ask 20 questions an hour, and the whole demo 150 a day. **Re-ingest** works for the allowlisted repository only, a few times a day.
-- **Shared data.** Everyone with the password shares one demo user, so earlier visitors' conversations appear in the Assistant tab.
+- **Step 2 (ingesting):** visitors see "This is a read-only public demo" instead of the form. To show ingestion live, sign in at `/owner` with the owner password first. That unlocks **Re-ingest** for the allowlisted repository, a few times a day.
+- **Steps 7–10 (AI answers):** off for visitors. The Assistant tab explains what the assistant does and that it's turned off in this public demo. Visitors can't see any saved conversations: they are private to the owner. To demonstrate the assistant, sign in at `/owner` on your own machine first; you can then ask questions (20 an hour, 150 a day) and see your saved conversations. There is no setting that opens AI to visitors.
+- **Shared data.** Every visitor reads the same repository data.
+
+**Password-protected alternative:** with `AUTH_MODE=demo`, visitors enter a shared demo password first and can then ingest and ask within the same limits.
 
 ## Before the demo
 

@@ -1,16 +1,20 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import request from 'supertest';
 import type { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../app.js';
+import { createErrorHandler } from './errors.js';
 import { ConfigError, loadServerConfig } from '../config.js';
 import {
     createIngestionPolicy,
     createQuestionLimiter,
+    createDemoGate,
     createRateLimiter,
     createSessionToken,
+    DEFAULT_DEMO_LIMITS,
     DEMO_COOKIE,
     isValidSessionToken,
     loadDemoConfig,
@@ -18,6 +22,7 @@ import {
     type DemoConfig,
 } from './demo-access.js';
 import { WEB_CONTENT_SECURITY_POLICY } from './web-app.js';
+import type { AiRuntime } from '../services/ai/provider.js';
 
 const PASSWORD = 'correct horse battery staple';
 const SECRET = 'a'.repeat(48);
@@ -233,7 +238,7 @@ describe('demo limits', () => {
     });
 
     it('limits questions per client per hour and in total per day', () => {
-        const limiter = createQuestionLimiter({ loginAttemptsPer15Minutes: 10, questionsPerHourPerClient: 2, questionsPerDay: 3, ingestionsPerDay: 1 });
+        const limiter = createQuestionLimiter({ ...DEFAULT_DEMO_LIMITS, questionsPerHourPerClient: 2, questionsPerDay: 3 });
         const run = (ip: string) => {
             const next = vi.fn();
             limiter({ ip } as never, { setHeader: vi.fn() } as never, next);
@@ -245,5 +250,268 @@ describe('demo limits', () => {
         expect(run('1.1.1.1')).toMatch(/^429 .*per hour/);
         expect(run('2.2.2.2')).toBe('ok');
         expect(run('3.3.3.3')).toMatch(/^429 .*daily question limit/);
+    });
+});
+
+describe('public read-only demo (AUTH_MODE=public): security invariants', () => {
+    const OWNER_PASSWORD = 'owner password, long enough';
+    const ID = '11111111-1111-4111-8111-111111111111';
+    const CONVERSATION = '22222222-2222-4222-8222-222222222222';
+    const publicEnv = (overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => ({
+        AUTH_MODE: 'public',
+        CODEATLAS_INGEST_ALLOWLIST: 'iamtati1/codeatlas',
+        ...overrides,
+    });
+    const publicConfig = (overrides: Record<string, string | undefined> = {}) => {
+        const problems: string[] = [];
+        const config = loadDemoConfig(publicEnv(overrides), problems);
+        expect(problems).toEqual([]);
+        return config!;
+    };
+    const withOwner = () => publicConfig({ CODEATLAS_DEMO_PASSWORD: OWNER_PASSWORD, CODEATLAS_SESSION_SECRET: SECRET });
+
+    /** A pool that records SQL; only the demo user upsert returns a row. */
+    function pool(fail = false) {
+        const query = vi.fn(async (sql: string) => {
+            if (fail) throw Object.assign(new Error('relation "secret_table" does not exist at /srv/app/db.ts'), { code: '42P01' });
+            return String(sql).includes('INSERT INTO users')
+                ? { rows: [{ id: 'u1', email: 'demo@codeatlas.invalid' }], rowCount: 1 }
+                : { rows: [], rowCount: 0 };
+        });
+        return { query } as unknown as Pool & { query: typeof query };
+    }
+    const touched = (db: ReturnType<typeof pool>, pattern: RegExp) => db.query.mock.calls.some(([sql]) => pattern.test(String(sql)));
+
+    function publicApp(demo: DemoConfig, db = pool()) {
+        const stream = vi.fn();
+        const ai = { provider: { name: 'openai', stream }, timeoutMs: 1000 } as unknown as AiRuntime;
+        const app = createApp({ pool: db, demo, identity: { email: demo.email }, webDistDir: webDist(), trustProxy: true, ai });
+        return { app, db, stream };
+    }
+
+    async function ownerCookie(app: ReturnType<typeof publicApp>['app']) {
+        const response = await request(app).post('/api/v1/demo/session').send({ password: OWNER_PASSWORD });
+        expect(response.status).toBe(200);
+        return (response.headers['set-cookie'] as unknown as string[])[0]!.split(';')[0]!;
+    }
+
+    const send = (app: ReturnType<typeof publicApp>['app'], method: string, path: string, body?: object) => {
+        const call = (request(app) as unknown as Record<string, (path: string) => request.Test>)[method]!(path);
+        return body ? call.send(body) : call;
+    };
+
+    describe('configuration', () => {
+        it('needs no password; an optional owner password must be strong and signed', () => {
+            expect(publicConfig()).toMatchObject({ access: 'public', password: '' });
+            const short: string[] = [];
+            loadDemoConfig(publicEnv({ CODEATLAS_DEMO_PASSWORD: 'short', CODEATLAS_SESSION_SECRET: SECRET }), short);
+            expect(short).toEqual(['CODEATLAS_DEMO_PASSWORD (the owner password in AUTH_MODE=public) needs at least 12 characters, or leave it unset.']);
+            const unsigned: string[] = [];
+            loadDemoConfig(publicEnv({ CODEATLAS_DEMO_PASSWORD: OWNER_PASSWORD }), unsigned);
+            expect(unsigned).toEqual(['AUTH_MODE=public with an owner password needs CODEATLAS_SESSION_SECRET with at least 32 characters (use a random value).']);
+        });
+
+        it('refuses any attempt to open AI to visitors', () => {
+            for (const env of [publicEnv({ CODEATLAS_PUBLIC_AI: 'true' }), demoEnv({ CODEATLAS_PUBLIC_AI: 'yes' })]) {
+                const problems: string[] = [];
+                loadDemoConfig(env, problems);
+                expect(problems).toContain('CODEATLAS_PUBLIC_AI is not supported: AI answers are always off for anonymous visitors. Remove it or set it to "false".');
+            }
+            expect(publicConfig({ CODEATLAS_PUBLIC_AI: 'false' })).not.toHaveProperty('publicAi');
+        });
+    });
+
+    describe('anonymous visitors', () => {
+        it('can load the workspace and read the analyzed repository data', async () => {
+            const { app } = publicApp(publicConfig());
+            for (const path of ['/', '/repositories', `/repositories/${ID}/dependencies?file=src%2Fa.ts`, '/graph', '/owner']) {
+                const page = await request(app).get(path);
+                expect(page.status, path).toBe(200);
+                expect(page.text, path).toContain('<div id="root">');
+            }
+            expect((await request(app).get('/api/v1/demo/session')).body).toEqual({ mode: 'public', authenticated: false, readOnly: true, ownerSignIn: false });
+            expect((await request(app).get('/api/v1/repositories')).body).toEqual({ repositories: [] });
+            expect((await request(app).get('/api/v1/ingestions')).status).toBe(200);
+            expect((await request(app).head('/api/v1/repositories')).status).toBe(200);
+        });
+
+        it('cannot list, read, enumerate, create or ask in conversations, by any method or path spelling', async () => {
+            const { app, db, stream } = publicApp(publicConfig());
+            const attempts: Array<[string, string, object?]> = [
+                ['get', `/api/v1/repositories/${ID}/conversations`],
+                ['get', `/api/v1/repositories/${ID}/conversations/${CONVERSATION}`],
+                ['head', `/api/v1/repositories/${ID}/conversations`],
+                ['get', `/api/v1/repositories/${ID}/conversations/`],
+                ['get', `/api/v1/REPOSITORIES/${ID}/CONVERSATIONS`],
+                ['get', `/api/v1/Repositories/${ID}/Conversations/${CONVERSATION}`],
+                ['get', `/api/v1/repositories/not-a-uuid/conversations/also-not`],
+                ['post', `/api/v1/repositories/${ID}/conversations`, {}],
+                ['post', `/api/v1/repositories/${ID}/conversations/${CONVERSATION}/messages`, { content: 'How are citations validated?' }],
+                ['post', `/api/v1/REPOSITORIES/${ID}/CONVERSATIONS/${CONVERSATION}/MESSAGES`, { content: 'x' }],
+                ['delete', `/api/v1/repositories/${ID}/conversations/${CONVERSATION}`],
+                ['put', `/api/v1/repositories/${ID}/conversations/${CONVERSATION}`, {}],
+            ];
+            for (const [method, path, body] of attempts) {
+                const response = await send(app, method, path, body);
+                expect(response.status, `${method} ${path}`).toBe(403);
+                if (method !== 'head') expect(response.body.error.code, `${method} ${path}`).toBe('owner_only');
+                expect(response.text ?? '', `${method} ${path}`).not.toMatch(/conversation_id|"title"|"messages"|"role"/);
+            }
+            expect(touched(db, /conversations|messages|message_citations/i)).toBe(false);
+            expect(stream).not.toHaveBeenCalled();
+        });
+
+        it('cannot write anything else either: every method fails closed with no database write', async () => {
+            const { app, db } = publicApp(publicConfig());
+            const writes: Array<[string, string, object?]> = [
+                ['post', '/api/v1/repositories/ingestions', { owner: 'iamtati1', repo: 'codeatlas' }],
+                ['post', '/api/v1/repositories/ingestions', { owner: 'torvalds', repo: 'linux' }],
+                ['post', `/api/v1/repositories/${ID}/ingestions`],
+                ['delete', `/api/v1/repositories/${ID}`],
+                ['put', `/api/v1/repositories/${ID}`, {}],
+                ['patch', '/api/v1/ingestions', {}],
+                ['post', '/api/v1/some-future-route', { anything: true }],
+                ['delete', '/api/v1/demo-admin/reset'],
+            ];
+            for (const [method, path, body] of writes) {
+                const response = await send(app, method, path, body);
+                expect(response.status, `${method} ${path}`).toBe(403);
+                expect(response.body.error.code, `${method} ${path}`).toBe('read_only_demo');
+            }
+            // A method-override header is not honoured.
+            const overridden = await request(app).post('/api/v1/repositories/ingestions').set('X-HTTP-Method-Override', 'GET').send({ owner: 'iamtati1', repo: 'codeatlas' });
+            expect(overridden.status).toBe(403);
+            expect(touched(db, /ingestion_jobs|INSERT INTO repositories|UPDATE|DELETE/i)).toBe(false);
+        });
+
+        it('see AI described accurately as off, and cannot reach the provider', async () => {
+            const { app, stream } = publicApp(publicConfig());
+            expect((await request(app).get('/api/v1/ai/status')).body).toEqual({
+                enabled: false,
+                provider: null,
+                reason: 'public_demo',
+                message:
+                    'CodeAtlas includes an AI assistant that answers from the repository’s own code with cited sources. It is turned off in this public demo, so anonymous visits cannot run up API costs.',
+            });
+            expect(stream).not.toHaveBeenCalled();
+        });
+
+        it('fail closed with forged, tampered, expired or foreign session cookies', async () => {
+            const { app, stream } = publicApp(withOwner());
+            const foreign = createSessionToken('b'.repeat(48), Date.now() + 60_000);
+            const expired = createSessionToken(SECRET, Date.now() - 1);
+            const tampered = createSessionToken(SECRET, Date.now() + 60_000).replace(/\.(.)/, (_, c: string) => `.${c === 'A' ? 'B' : 'A'}`);
+            for (const value of [foreign, expired, tampered, '9999999999999.x', '', 'undefined']) {
+                const cookie = `${DEMO_COOKIE}=${encodeURIComponent(value)}`;
+                expect((await request(app).get(`/api/v1/repositories/${ID}/conversations`).set('Cookie', cookie)).status, value).toBe(403);
+                expect((await request(app).post('/api/v1/repositories/ingestions').set('Cookie', cookie).send({ owner: 'iamtati1', repo: 'codeatlas' })).status, value).toBe(403);
+                expect((await request(app).get('/api/v1/demo/session').set('Cookie', cookie)).body.authenticated, value).toBe(false);
+            }
+            expect(stream).not.toHaveBeenCalled();
+        });
+
+        it('get safe errors: no SQL, paths or stacks', async () => {
+            const { app } = publicApp(publicConfig(), pool(true));
+            const failed = await request(app).get('/api/v1/repositories');
+            expect(failed.status).toBe(500);
+            expect(failed.body).toEqual({ error: { code: 'internal_error', message: 'An unexpected error occurred.' } });
+            expect(failed.text).not.toMatch(/secret_table|\/srv\/|42P01|at /);
+        });
+
+        it('are rate limited before any work, while health checks are not', async () => {
+            const { app, db } = publicApp(publicConfig({ CODEATLAS_PUBLIC_API_REQUESTS_PER_10_MINUTES: '3' }));
+            for (let index = 0; index < 3; index++) expect((await request(app).get('/api/v1/ai/status')).status).toBe(200);
+            db.query.mockClear();
+            const blocked = await request(app).get('/api/v1/repositories');
+            expect(blocked.status).toBe(429);
+            expect(blocked.headers['retry-after']).toBeDefined();
+            expect(db.query).not.toHaveBeenCalled();
+            expect((await request(app).get('/api/health')).status).toBe(200);
+        });
+    });
+
+    describe('owner', () => {
+        it('has no sign-in at all without an owner password', async () => {
+            const { app } = publicApp(publicConfig());
+            const response = await request(app).post('/api/v1/demo/session').send({ password: OWNER_PASSWORD });
+            expect(response.status).toBe(404);
+            expect(response.headers['set-cookie']).toBeUndefined();
+        });
+
+        it('signs in, regains conversations, AI and allowlisted ingestion, and signs out to anonymous again', async () => {
+            const { app } = publicApp(withOwner());
+            expect((await request(app).post('/api/v1/demo/session').send({ password: 'wrong password!!' })).status).toBe(401);
+            const cookie = await ownerCookie(app);
+
+            expect((await request(app).get('/api/v1/demo/session').set('Cookie', cookie)).body).toEqual({ mode: 'public', authenticated: true, readOnly: false, ownerSignIn: true });
+            expect((await request(app).get(`/api/v1/repositories/${ID}/conversations`).set('Cookie', cookie)).status).not.toBe(403);
+            expect((await request(app).get('/api/v1/ai/status').set('Cookie', cookie)).body).toMatchObject({ enabled: true, provider: 'openai' });
+            const other = await request(app).post('/api/v1/repositories/ingestions').set('Cookie', cookie).send({ owner: 'torvalds', repo: 'linux' });
+            expect(other.body.error.code).toBe('ingestion_not_allowed');
+
+            const out = await request(app).delete('/api/v1/demo/session').set('Cookie', cookie);
+            expect(out.status).toBe(204);
+            expect((out.headers['set-cookie'] as unknown as string[])[0]).toMatch(/Max-Age=0/);
+            // Without the cookie the same client is anonymous again.
+            expect((await request(app).get(`/api/v1/repositories/${ID}/conversations`)).status).toBe(403);
+        });
+
+        it('does not leak into anonymous requests or other deployments', async () => {
+            const { app } = publicApp(withOwner());
+            await ownerCookie(app);
+            // A sign-in elsewhere grants nothing to a request without the cookie.
+            expect((await request(app).get(`/api/v1/repositories/${ID}/conversations`)).status).toBe(403);
+            // A cookie signed for another deployment's secret is refused.
+            const elsewhere = publicApp(publicConfig({ CODEATLAS_DEMO_PASSWORD: OWNER_PASSWORD, CODEATLAS_SESSION_SECRET: 'c'.repeat(48) })).app;
+            const foreignCookie = await ownerCookie(elsewhere);
+            expect((await request(app).get(`/api/v1/repositories/${ID}/conversations`).set('Cookie', foreignCookie)).status).toBe(403);
+        });
+
+        it('cannot be brute-forced: sign-in attempts are throttled per client', async () => {
+            const { app } = publicApp(withOwner());
+            for (let attempt = 0; attempt < 10; attempt++) {
+                expect((await request(app).post('/api/v1/demo/session').send({ password: `guess number ${attempt}` })).status).toBe(401);
+            }
+            expect((await request(app).post('/api/v1/demo/session').send({ password: OWNER_PASSWORD })).status).toBe(429);
+        });
+
+        it('gets safe errors for malformed and oversized bodies', async () => {
+            const { app } = publicApp(withOwner());
+            const cookie = await ownerCookie(app);
+            const malformed = await request(app).post('/api/v1/repositories/ingestions').set('Cookie', cookie).set('Content-Type', 'application/json').send('{"owner":');
+            expect(malformed.status).toBe(400);
+            expect(malformed.body.error.code).toBe('invalid_json');
+            const huge = await request(app).post('/api/v1/repositories/ingestions').set('Cookie', cookie).send({ owner: 'x'.repeat(1_100_000), repo: 'y' });
+            expect(huge.status).toBe(413);
+            expect(huge.body.error.code).toBe('payload_too_large');
+        });
+    });
+
+    it('keeps routes added later behind the gate (deny by default)', async () => {
+        const demo = publicConfig();
+        const app = express();
+        app.use('/api/v1', createDemoGate(demo));
+        const handler = vi.fn((_request: express.Request, response: express.Response) => response.json({ reached: true }));
+        app.post('/api/v1/new-feature', handler);
+        app.delete('/api/v1/new-feature/:id', handler);
+        app.get('/api/v1/new-feature', handler);
+        app.get('/api/v1/repositories/:id/conversations/export', handler);
+        app.use(createErrorHandler());
+
+        expect((await request(app).post('/api/v1/new-feature').send({})).status).toBe(403);
+        expect((await request(app).delete('/api/v1/new-feature/1')).status).toBe(403);
+        expect((await request(app).get('/api/v1/repositories/1/conversations/export')).status).toBe(403);
+        expect(handler).not.toHaveBeenCalled();
+        expect((await request(app).get('/api/v1/new-feature')).status).toBe(200);
+    });
+
+    it('leaves the password-protected mode and local development unchanged', async () => {
+        const app = demoApp();
+        expect((await request(app).get('/api/v1/repositories')).status).toBe(401);
+        expect((await request(app).get('/api/v1/demo/session')).body).toEqual({ mode: 'demo', authenticated: false });
+
+        const local = createApp({ pool: pool() as unknown as Pool, identity: { email: 'dev@example.com' } });
+        expect((await request(local).get('/api/v1/demo/session')).status).toBe(404);
+        expect((await request(local).get(`/api/v1/repositories/${ID}/conversations`)).status).not.toBe(403);
     });
 });

@@ -1,7 +1,8 @@
-import { Bot, Github, LayoutDashboard, Network, Workflow } from 'lucide-react';
+import { Bot, Eye, Github, LayoutDashboard, Network, Workflow } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, matchPath, NavLink, Outlet, useLocation } from 'react-router';
 import { API_URL } from '../api/client';
+import { useDemoAccess } from '../lib/demo-access';
 
 /** Where the Dependency graph destination leads: the open repository's graph, or the repository picker. */
 export function dependencyGraphTarget(pathname: string): string {
@@ -20,6 +21,7 @@ export const HEALTH_INTERVAL_MS = 30_000;
 /** Sidebar and top bar shared by every page. */
 export function AppShell({ healthIntervalMs = HEALTH_INTERVAL_MS }: { healthIntervalMs?: number }) {
   const [health, setHealth] = useState<Health>('checking');
+  const { readOnly } = useDemoAccess();
   const location = useLocation();
   const onGraph = isGraphPath(location.pathname);
   const section =
@@ -111,6 +113,11 @@ export function AppShell({ healthIntervalMs = HEALTH_INTERVAL_MS }: { healthInte
         <header className="topbar">
           <div className="breadcrumbs">Workspace <span>/</span> <strong>{section}</strong></div>
           <div className="top-actions">
+            {readOnly ? (
+              <span className="demo-badge" title="Anyone can explore this demo; ingestion and AI answers are turned off.">
+                <Eye size={13} aria-hidden="true" /> Read-only demo
+              </span>
+            ) : null}
             <div className={`api-status ${health}`} role="status" title={`API: ${API_URL}`}>
               <span aria-hidden="true" />API {health === 'online' ? 'connected' : health === 'offline' ? 'offline' : 'checking'}
             </div>

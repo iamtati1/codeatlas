@@ -189,3 +189,11 @@ a.nav-item{text-decoration:none;cursor:pointer}.nav-item:disabled{opacity:.7;cur
 .demo-login{width:100%;max-width:380px;display:grid;gap:14px;padding:28px 24px}
 .demo-login h1{font:600 20px 'Space Grotesk';margin:4px 0 0;color:#edf0f7}.demo-login>p{margin:0;font-size:12px;line-height:1.55;color:#a5afc2}
 .demo-login .primary-button{justify-content:center}.demo-login .status-error{margin:0}
+
+/* Public read-only demo */
+.demo-badge{display:inline-flex;align-items:center;gap:6px;font-size:10px;font-weight:600;letter-spacing:.3px;color:#c3baff;background:#1c1b36;border:1px solid #3a3470;border-radius:999px;padding:4px 10px}
+.read-only-notice{display:flex;align-items:flex-start;gap:12px}.read-only-notice>svg{color:#a99cff;margin-top:2px;flex-shrink:0}
+.read-only-notice div{display:grid;gap:5px}.read-only-notice strong{font-size:12px;color:#edf0f7}.read-only-notice span{font-size:11px;line-height:1.55;color:#a5afc2}
+@media(max-width:420px){.demo-badge{font-size:0;gap:0;padding:5px}}
+.assistant-public .notice{align-items:flex-start}.assistant-public h2{font:600 14px 'Space Grotesk';margin:0 0 8px;color:#edf0f7}
+.assistant-public p{margin:0 0 8px;font-size:12px;line-height:1.6;color:#a5afc2}.assistant-public p:last-child{margin-bottom:0}.assistant-public a{color:#a89cff}

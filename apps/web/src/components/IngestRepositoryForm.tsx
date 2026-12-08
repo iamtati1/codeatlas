@@ -1,7 +1,8 @@
-import { Github } from 'lucide-react';
+import { Eye, Github } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { api, inProgressJobId } from '../api/client';
 import type { IngestionJob } from '../api/types';
+import { useDemoAccess } from '../lib/demo-access';
 import { parseRepositoryInput } from '../lib/github';
 import { errorMessage } from './states';
 
@@ -11,6 +12,7 @@ interface IngestRepositoryFormProps {
 }
 
 export function IngestRepositoryForm({ onQueued }: IngestRepositoryFormProps) {
+  const { readOnly } = useDemoAccess();
   const [value, setValue] = useState('');
   const [message, setMessage] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -48,6 +50,21 @@ export function IngestRepositoryForm({ onQueued }: IngestRepositoryFormProps) {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (readOnly) {
+    return (
+      <div className="ingest-form panel read-only-notice" role="note">
+        <Eye size={16} aria-hidden="true" />
+        <div>
+          <strong>This is a read-only public demo</strong>
+          <span>
+            It shows a repository CodeAtlas has already analyzed: open it below to explore its code, symbols and dependency graph.
+            To analyze your own repositories, run CodeAtlas locally.
+          </span>
+        </div>
+      </div>
+    );
   }
 
   return (

@@ -35,11 +35,21 @@ const identity: ReturnType<typeof loadDevelopmentIdentity> = config.demo
   ? { enabled: true, identity: { email: config.demo.email } }
   : loadDevelopmentIdentity(process.env);
 
-if (config.demo) {
+if (config.demo?.access === 'public') {
+  console.warn(
+    'Public read-only demo enabled (AUTH_MODE=public): anyone can read the demo data without a password; ' +
+      'writes need the owner password' +
+      (config.demo.password ? '' : ' (none set: writes are off)') +
+      '. This is NOT per-user authentication.'
+  );
+  console.log('Assistant conversations are owner-only; AI answers are off for anonymous visitors.');
+} else if (config.demo) {
   console.warn(
     'Password-protected demo enabled (AUTH_MODE=demo): everyone with the demo password shares one demo user. ' +
       'This is NOT per-user authentication.'
   );
+}
+if (config.demo) {
   console.log(
     config.demo.ingestAllowlist.length > 0
       ? `Demo ingestion is limited to: ${config.demo.ingestAllowlist.join(', ')}.`
@@ -98,7 +108,9 @@ const boundHost = typeof bound === 'object' && bound ? bound.address : config.ho
 console.log(`CodeAtlas API listening on http://${boundHost.includes(':') ? `[${boundHost}]` : boundHost}:${config.port}`);
 if (config.allowNetwork) {
   console.warn(
-    config.demo
+    config.demo?.access === 'public'
+      ? 'CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines; /api/v1 is read-only without the owner password.'
+      : config.demo
       ? 'CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines; the demo password gates /api/v1.'
       : 'CODEATLAS_ALLOW_NETWORK=true: the API accepts connections from other machines. The development identity is not authentication.'
   );

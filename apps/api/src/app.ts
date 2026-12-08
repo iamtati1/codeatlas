@@ -4,7 +4,15 @@ import express from 'express';
 import type { Pool } from 'pg';
 import { apiNotFoundHandler, createErrorHandler, describeError } from './http/errors.js';
 import { createAiStatusRouter } from './http/ai.js';
-import { createDemoGate, createDemoRouter, createIngestionPolicy, createQuestionLimiter, type DemoConfig } from './http/demo-access.js';
+import {
+    createConversationGuard,
+    createDemoGate,
+    createDemoRouter,
+    createIngestionPolicy,
+    createQuestionLimiter,
+    isAnonymousPublicVisitor,
+    type DemoConfig,
+} from './http/demo-access.js';
 import { createHostGuard, securityHeaders } from './http/host-guard.js';
 import { createIdentityMiddleware, type DevelopmentIdentity } from './http/identity.js';
 import { serveWebApp } from './http/web-app.js';
@@ -86,14 +94,22 @@ export function createApp({
         app.use('/api/v1', createDemoRouter(demo), createDemoGate(demo));
     }
 
-    app.use('/api/v1', createAiStatusRouter(ai));
+    const publicDemo = demo?.access === 'public' ? demo : null;
+
+    app.use('/api/v1', createAiStatusRouter(ai, publicDemo ? (request) => isAnonymousPublicVisitor(publicDemo, request) : undefined));
 
     app.use(
         '/api/v1',
         createIdentityMiddleware(pool, identity),
         createRepositoryRouter({ pool, onIngestionQueued, ingestionPolicy: demo ? createIngestionPolicy(demo) : undefined }),
         createExplorerRouter({ pool, log, graphStatementTimeoutMs, statementTimeoutMs }),
-        createAssistantRouter({ pool, ai, log, questionLimiter: demo ? createQuestionLimiter(demo.limits) : undefined })
+        createAssistantRouter({
+            pool,
+            ai,
+            log,
+            questionLimiter: demo ? createQuestionLimiter(demo.limits) : undefined,
+            conversationGuard: publicDemo ? createConversationGuard(publicDemo) : undefined,
+        })
     );
 
     app.use('/api', apiNotFoundHandler);

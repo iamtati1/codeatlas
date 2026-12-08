@@ -7,6 +7,7 @@ import { MessageContent, MessageView } from '../components/assistant/MessageView
 import { ExplorerError } from '../components/explorer/ExplorerError';
 import { ExplorerLayout } from '../components/explorer/ExplorerLayout';
 import { EmptyState, ErrorState, LoadingState, errorMessage } from '../components/states';
+import { useDemoAccess } from '../lib/demo-access';
 import { shortSha } from '../lib/format';
 
 const EXAMPLES = ['How does authentication work in this repository?', 'Where is user registration handled?', 'Which files depend on this service?'];
@@ -23,11 +24,50 @@ interface LiveAnswer {
 }
 
 /**
- * `/repositories/:id/assistant?c=<conversationId>`: read-only repository Q&A.
- * Answers are generated from the latest analysis, pinned to it, and cite the
- * exact source they used. With AI disabled, saved conversations stay readable.
+ * `/repositories/:id/assistant?c=<conversationId>`. In the public read-only
+ * demo, conversations are private to the owner and AI answers are off, so
+ * visitors see what the assistant does instead; nothing is requested.
  */
 export function RepositoryAssistantPage() {
+  const { readOnly } = useDemoAccess();
+  return readOnly ? <PublicDemoAssistant /> : <AssistantWorkspace />;
+}
+
+function PublicDemoAssistant() {
+  const { repositoryId = '' } = useParams();
+  return (
+    <ExplorerLayout repositoryId={repositoryId}>
+      {() => (
+        <section className="assistant-public" aria-labelledby="assistant-public-title">
+          <div className="notice ai-disabled" role="note">
+            <ShieldCheck size={16} aria-hidden="true" />
+            <div>
+              <h2 id="assistant-public-title">AI answers are turned off in this public demo</h2>
+              <p>
+                CodeAtlas includes an AI assistant that answers questions from the repository’s own code. It first retrieves the
+                relevant code itself, refuses when the evidence is too weak, and cites the exact files and lines it used, which the
+                server checks. To keep anonymous visits from running up API costs, it is off here, and saved conversations are
+                private to the owner.
+              </p>
+              <p>
+                Everything else in this demo is live: browse the <Link to={`/repositories/${repositoryId}/code`}>code</Link>, search{' '}
+                <Link to={`/repositories/${repositoryId}/symbols`}>symbols</Link>, and follow the{' '}
+                <Link to={`/repositories/${repositoryId}/dependencies`}>dependency graph</Link>.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+    </ExplorerLayout>
+  );
+}
+
+/**
+ * Repository Q&A. Answers are generated from the latest analysis, pinned to
+ * it, and cite the exact source they used. With AI disabled, saved
+ * conversations stay readable.
+ */
+function AssistantWorkspace() {
   const { repositoryId = '' } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
